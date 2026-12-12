@@ -1,3 +1,4 @@
+import { closeDbPool } from '@virallens/db';
 import { createApp } from './app.js';
 
 const port = Number(process.env.API_PORT ?? 4000);
@@ -10,7 +11,9 @@ const server = app.listen(port, () => {
 function shutdown(signal: string): void {
   console.info(`[api] received ${signal}, shutting down`);
   server.close(() => {
-    process.exit(0);
+    void closeDbPool().finally(() => {
+      process.exit(0);
+    });
   });
 }
 

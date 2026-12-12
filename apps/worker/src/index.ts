@@ -1,3 +1,4 @@
+import { closeDbPool } from '@virallens/db';
 import { createHealthStatus, type HealthStatus } from '@virallens/shared';
 
 /**
@@ -34,7 +35,9 @@ if (isEntrypoint) {
   const handleSignal = (signal: string): void => {
     console.info(`[worker] received ${signal}, shutting down`);
     stop();
-    process.exit(0);
+    void closeDbPool().finally(() => {
+      process.exit(0);
+    });
   };
 
   process.on('SIGINT', () => handleSignal('SIGINT'));

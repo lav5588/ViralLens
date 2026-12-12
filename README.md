@@ -8,7 +8,7 @@ Private, multi-user document-chat application using retrieval-augmented generati
 - **Backend API (`apps/api`):** Express, TypeScript
 - **Background Worker (`apps/worker`):** TypeScript worker process
 - **Shared Contracts (`packages/shared`):** Shared TypeScript types and validation helpers
-- **Database:** PostgreSQL + `pgvector`
+- **Database (`packages/db`):** PostgreSQL + `pgvector` using `pg` (pooled connections) and `drizzle-orm` with versioned SQL migrations
 - **Object Storage:** Private S3-compatible storage (MinIO locally, AWS S3 in production)
 
 ## Prerequisites
@@ -37,7 +37,14 @@ Private, multi-user document-chat application using retrieval-augmented generati
    docker compose up -d
    ```
 
-4. Start the development servers (`web`, `api`, `worker`):
+4. Run database migrations (and optionally seed demo data):
+
+   ```bash
+   npm run db:migrate
+   npm run db:seed
+   ```
+
+5. Start the development servers (`web`, `api`, `worker`):
 
    ```bash
    npm run dev

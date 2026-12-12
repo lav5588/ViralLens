@@ -12,14 +12,17 @@
   },
   "scripts": {
     "dev": "concurrently -n web,api,worker -c cyan,green,yellow \"npm run dev -w apps/web\" \"npm run dev -w apps/api\" \"npm run dev -w apps/worker\"",
-    "build": "npm run build -w packages/shared && npm run build -w apps/api && npm run build -w apps/worker && npm run build -w apps/web",
-    "typecheck": "npm run build -w packages/shared && npm run typecheck -w packages/shared && npm run typecheck -w apps/api && npm run typecheck -w apps/worker && npm run typecheck -w apps/web",
-    "lint": "npm run lint -w packages/shared && npm run lint -w apps/api && npm run lint -w apps/worker && npm run lint -w apps/web",
+    "build": "npm run build -w packages/shared && npm run build -w packages/db && npm run build -w apps/api && npm run build -w apps/worker && npm run build -w apps/web",
+    "typecheck": "npm run build -w packages/shared && npm run build -w packages/db && npm run typecheck -w packages/shared && npm run typecheck -w packages/db && npm run typecheck -w apps/api && npm run typecheck -w apps/worker && npm run typecheck -w apps/web",
+    "lint": "npm run lint -w packages/shared && npm run lint -w packages/db && npm run lint -w apps/api && npm run lint -w apps/worker && npm run lint -w apps/web",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run build -w packages/shared && npm run test -w packages/shared && npm run test -w apps/api && npm run test -w apps/worker && npm run test -w apps/web",
-    "db:migrate:test": "echo \"No migrations yet (planned in task_01)\"",
-    "test:integration": "echo \"No integration tests yet (planned in task_01)\""
+    "test": "npm run build -w packages/shared && npm run build -w packages/db && npm run test -w packages/shared && npm run test -w packages/db && npm run test -w apps/api && npm run test -w apps/worker && npm run test -w apps/web",
+    "db:migrate": "npm run db:migrate -w packages/db",
+    "db:seed": "npm run db:seed -w packages/db",
+    "db:reset": "npm run db:reset -w packages/db",
+    "db:migrate:test": "npm run db:migrate -w packages/db",
+    "test:integration": "npm run build -w packages/db && npm run test:integration -w packages/db"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
