@@ -13,10 +13,13 @@
   },
   "dependencies": {
     "@virallens/db": "*",
-    "@virallens/shared": "*"
+    "@virallens/shared": "*",
+    "@virallens/storage": "*",
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "pdf-lib": "^1.17.1",
     "tsx": "^4.19.3"
   }
 }
