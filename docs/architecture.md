@@ -456,5 +456,19 @@ Avoid recording raw document text or sensitive prompts in normal application log
 
 The first version should prioritize correctness, privacy, version isolation, and trustworthy citations over adding many file formats or sophisticated retrieval features.
 
+## 14. Document deletion and citation cleanup policy
+
+When a user requests `DELETE /api/documents/:documentId`:
+
+1. **Immediate isolation & job cancellation**: Within a database transaction, `documents.deleted_at` is set, `current_version_id` is cleared, any `PENDING` or `RUNNING` `processing_jobs` for that document's versions are marked `CANCELLED`, conversation document/version selections pointing to the document are cleared (`NULL`), and an outbox row is created in `document_deletion_jobs` with a snapshot of all version `storage_keys`. Retrieval and document read APIs filter `deleted_at IS NULL`, so the document and its chunks are immediately excluded.
+2. **Message & citation policy**:
+   - Assistant messages whose citations (`message_sources`) came **exclusively** from chunks of the deleted document are deleted so unsupported answers are not left behind.
+   - Assistant messages with **mixed evidence** (citations from both the deleted document and other surviving documents) are preserved, with only the citations referencing the deleted document's chunks removed.
+   - User messages and unrelated conversation turns are preserved.
+3. **Database & object storage outbox**:
+   - Database records (`document_chunks`, `processing_jobs`, `document_versions`, `documents`) are deleted and `db_cleaned_at` is recorded.
+   - Object storage keys are deleted from S3-compatible storage; `document_deletion_jobs.status` transitions to `COMPLETED` only after all object deletions succeed.
+   - If object storage deletion fails partially, the outbox job records `FAILED` with the sanitized error and `next_retry_at`, returns `202 Accepted` (`storageObjectsPendingCleanup: true`), and is retried both by the background worker and by idempotent `DELETE /api/documents/:documentId` calls. Deletion status is also exposed at `GET /api/documents/:documentId/deletion-status`.
+
 ---
 *This architecture is a proposed implementation design for the ViralLens take-home project. Adjust provider-specific details and operational choices to the final deployment environment.*

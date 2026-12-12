@@ -1,12 +1,15 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
+  conversations,
   documentChunks,
+  documentDeletionJobs,
   documents,
   documentVersions,
   processingJobs,
   withTransaction,
   type Database,
 } from '@virallens/db';
+import { sanitizeStorageError, type StorageService } from '@virallens/storage';
 import type { DocumentChunkInput } from './chunker.js';
 
 export interface ClaimedJob {
@@ -40,11 +43,18 @@ export async function claimNextPendingJob(
       lease_expires_at: Date | string;
     }>(sql`
       WITH next_job AS (
-        SELECT id
-        FROM processing_jobs
-        WHERE status = 'PENDING'
-        ORDER BY created_at ASC
-        FOR UPDATE SKIP LOCKED
+        SELECT pj.id
+        FROM processing_jobs pj
+        INNER JOIN document_versions dv
+          ON dv.id = pj.document_version_id
+          AND dv.user_id = pj.user_id
+        INNER JOIN documents d
+          ON d.id = dv.document_id
+          AND d.user_id = dv.user_id
+        WHERE pj.status = 'PENDING'
+          AND d.deleted_at IS NULL
+        ORDER BY pj.created_at ASC
+        FOR UPDATE OF pj SKIP LOCKED
         LIMIT 1
       )
       UPDATE processing_jobs AS pj
@@ -225,8 +235,31 @@ export async function completeJobSuccess(
     pageCount: number;
     chunks: EmbeddedChunkInput[];
   },
-): Promise<void> {
-  await withTransaction(db, async (tx) => {
+): Promise<'completed' | 'cancelled'> {
+  return withTransaction(db, async (tx) => {
+    const [activeJob] = await tx
+      .select({ id: processingJobs.id, status: processingJobs.status })
+      .from(processingJobs)
+      .where(eq(processingJobs.id, input.jobId))
+      .for('update')
+      .limit(1);
+
+    const [activeDoc] = await tx
+      .select({ id: documents.id })
+      .from(documents)
+      .where(
+        and(
+          eq(documents.id, input.documentId),
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!activeJob || activeJob.status !== 'RUNNING' || !activeDoc) {
+      return 'cancelled';
+    }
+
     // Idempotency: remove any partial/previous chunks for this version before inserting.
     await tx
       .delete(documentChunks)
@@ -285,7 +318,15 @@ export async function completeJobSuccess(
         currentVersionId: input.documentVersionId,
         updatedAt: now,
       })
-      .where(and(eq(documents.id, input.documentId), eq(documents.userId, input.userId)));
+      .where(
+        and(
+          eq(documents.id, input.documentId),
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+        ),
+      );
+
+    return 'completed';
   });
 }
 
@@ -303,8 +344,19 @@ export async function failJob(
     attempts: number;
     maxAttempts: number;
   },
-): Promise<'requeued' | 'failed'> {
+): Promise<'requeued' | 'failed' | 'cancelled'> {
   return withTransaction(db, async (tx) => {
+    const [activeJob] = await tx
+      .select({ id: processingJobs.id, status: processingJobs.status })
+      .from(processingJobs)
+      .where(eq(processingJobs.id, input.jobId))
+      .for('update')
+      .limit(1);
+
+    if (!activeJob || activeJob.status === 'CANCELLED') {
+      return 'cancelled';
+    }
+
     if (input.retryable && input.attempts < input.maxAttempts) {
       await tx
         .update(processingJobs)
@@ -351,4 +403,213 @@ export async function failJob(
 
     return 'failed';
   });
+}
+
+/**
+ * Claims and processes one due document deletion outbox job (PENDING or FAILED with next_retry_at <= now).
+ * Returns true if a deletion job was claimed and attempted, false otherwise.
+ */
+export async function processNextDeletionJob(
+  db: Database,
+  storage: StorageService,
+): Promise<boolean> {
+  const claimed = await withTransaction(db, async (tx) => {
+    const result = await tx.execute<{
+      id: string;
+      document_id: string;
+      user_id: string;
+      storage_keys: string[];
+      db_cleaned_at: Date | string | null;
+      storage_cleaned_at: Date | string | null;
+      attempts: number;
+    }>(sql`
+      WITH next_del AS (
+        SELECT id
+        FROM document_deletion_jobs
+        WHERE status IN ('PENDING', 'FAILED')
+          AND next_retry_at <= now()
+        ORDER BY next_retry_at ASC, created_at ASC
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+      )
+      UPDATE document_deletion_jobs AS dj
+      SET status = 'RUNNING',
+          started_at = COALESCE(dj.started_at, now()),
+          updated_at = now()
+      FROM next_del
+      WHERE dj.id = next_del.id
+      RETURNING
+        dj.id,
+        dj.document_id,
+        dj.user_id,
+        dj.storage_keys,
+        dj.db_cleaned_at,
+        dj.storage_cleaned_at,
+        dj.attempts
+    `);
+
+    return result.rows[0] ?? null;
+  });
+
+  if (!claimed) {
+    return false;
+  }
+
+  if (!claimed.db_cleaned_at) {
+    const dbCleanedNow = new Date();
+    await withTransaction(db, async (tx) => {
+      await tx.execute(sql`
+        DELETE FROM messages m
+        WHERE m.user_id = ${claimed.user_id}::uuid
+          AND m.role = 'ASSISTANT'
+          AND EXISTS (
+            SELECT 1
+            FROM message_sources ms
+            INNER JOIN document_chunks dc
+              ON dc.id = ms.chunk_id
+              AND dc.user_id = ms.user_id
+            WHERE ms.message_id = m.id
+              AND ms.user_id = m.user_id
+              AND dc.document_id = ${claimed.document_id}::uuid
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM message_sources ms
+            INNER JOIN document_chunks dc
+              ON dc.id = ms.chunk_id
+              AND dc.user_id = ms.user_id
+            WHERE ms.message_id = m.id
+              AND ms.user_id = m.user_id
+              AND dc.document_id <> ${claimed.document_id}::uuid
+          )
+      `);
+
+      await tx.execute(sql`
+        DELETE FROM message_sources ms
+        USING document_chunks dc
+        WHERE ms.chunk_id = dc.id
+          AND ms.user_id = dc.user_id
+          AND ms.user_id = ${claimed.user_id}::uuid
+          AND dc.document_id = ${claimed.document_id}::uuid
+      `);
+
+      await tx
+        .delete(documentChunks)
+        .where(
+          and(
+            eq(documentChunks.documentId, claimed.document_id),
+            eq(documentChunks.userId, claimed.user_id),
+          ),
+        );
+
+      const versionRows = await tx
+        .select({ id: documentVersions.id })
+        .from(documentVersions)
+        .where(
+          and(
+            eq(documentVersions.documentId, claimed.document_id),
+            eq(documentVersions.userId, claimed.user_id),
+          ),
+        );
+
+      const versionIds = versionRows.map((row) => row.id);
+      if (versionIds.length > 0) {
+        await tx
+          .delete(processingJobs)
+          .where(
+            and(
+              eq(processingJobs.userId, claimed.user_id),
+              inArray(processingJobs.documentVersionId, versionIds),
+            ),
+          );
+      }
+
+      await tx
+        .update(conversations)
+        .set({
+          selectedDocumentId: null,
+          selectedVersionId: null,
+          updatedAt: dbCleanedNow,
+        })
+        .where(
+          and(
+            eq(conversations.userId, claimed.user_id),
+            eq(conversations.selectedDocumentId, claimed.document_id),
+          ),
+        );
+
+      await tx
+        .update(documents)
+        .set({ currentVersionId: null, updatedAt: dbCleanedNow })
+        .where(and(eq(documents.id, claimed.document_id), eq(documents.userId, claimed.user_id)));
+
+      await tx
+        .delete(documentVersions)
+        .where(
+          and(
+            eq(documentVersions.documentId, claimed.document_id),
+            eq(documentVersions.userId, claimed.user_id),
+          ),
+        );
+
+      await tx
+        .delete(documents)
+        .where(and(eq(documents.id, claimed.document_id), eq(documents.userId, claimed.user_id)));
+
+      await tx
+        .update(documentDeletionJobs)
+        .set({
+          dbCleanedAt: dbCleanedNow,
+          updatedAt: dbCleanedNow,
+        })
+        .where(eq(documentDeletionJobs.id, claimed.id));
+    });
+  }
+
+  if (!claimed.storage_cleaned_at) {
+    const keys = Array.isArray(claimed.storage_keys) ? claimed.storage_keys : [];
+    try {
+      for (const storageKey of keys) {
+        await storage.delete(storageKey);
+      }
+    } catch (error) {
+      const sanitized = sanitizeStorageError(error);
+      const nextAttempts = Number(claimed.attempts) + 1;
+      const backoffMs = Math.min(300_000, 5_000 * 2 ** Math.min(nextAttempts, 6));
+      const failedAt = new Date();
+
+      await db
+        .update(documentDeletionJobs)
+        .set({
+          status: 'FAILED',
+          attempts: nextAttempts,
+          lastError: sanitized,
+          nextRetryAt: new Date(failedAt.getTime() + backoffMs),
+          updatedAt: failedAt,
+        })
+        .where(eq(documentDeletionJobs.id, claimed.id));
+
+      console.warn(
+        `[worker] deletion storage cleanup failed document=${claimed.document_id} attempt=${String(nextAttempts)} reason="${sanitized}"`,
+      );
+      return true;
+    }
+  }
+
+  const completedAt = new Date();
+  await db
+    .update(documentDeletionJobs)
+    .set({
+      status: 'COMPLETED',
+      storageCleanedAt: claimed.storage_cleaned_at
+        ? new Date(claimed.storage_cleaned_at)
+        : completedAt,
+      completedAt,
+      lastError: null,
+      updatedAt: completedAt,
+    })
+    .where(eq(documentDeletionJobs.id, claimed.id));
+
+  console.info(`[worker] completed deletion job=${claimed.id} document=${claimed.document_id}`);
+  return true;
 }

@@ -54,7 +54,7 @@ describe('document, version, and pagination schemas', () => {
 
   it('enforces exact version and job status enums', () => {
     assert.deepEqual(VERSION_STATUSES, ['UPLOADED', 'PROCESSING', 'COMPLETED', 'FAILED']);
-    assert.deepEqual(JOB_STATUSES, ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED']);
+    assert.deepEqual(JOB_STATUSES, ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED']);
 
     for (const status of VERSION_STATUSES) {
       assert.equal(versionStatusSchema.safeParse(status).success, true);

@@ -19,8 +19,11 @@ import {
 export const VERSION_STATUSES = ['UPLOADED', 'PROCESSING', 'COMPLETED', 'FAILED'] as const;
 export type VersionStatus = (typeof VERSION_STATUSES)[number];
 
-export const JOB_STATUSES = ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'] as const;
+export const JOB_STATUSES = ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
+
+export const DELETION_JOB_STATUSES = ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'] as const;
+export type DeletionJobStatus = (typeof DELETION_JOB_STATUSES)[number];
 
 export const MESSAGE_ROLES = ['USER', 'ASSISTANT'] as const;
 export type MessageRole = (typeof MESSAGE_ROLES)[number];
@@ -85,6 +88,7 @@ export const documents = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     title: varchar('title', { length: 255 }).notNull(),
     currentVersionId: uuid('current_version_id'),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -189,7 +193,7 @@ export const processingJobs = pgTable(
     index('idx_processing_jobs_version_created_at').on(table.documentVersionId, table.createdAt),
     check(
       'chk_processing_jobs_status',
-      sql`${table.status} IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')`,
+      sql`${table.status} IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')`,
     ),
   ],
 );
@@ -277,6 +281,34 @@ export const messageSources = pgTable(
   ],
 );
 
+export const documentDeletionJobs = pgTable(
+  'document_deletion_jobs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    documentId: uuid('document_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    status: varchar('status', { length: 20 }).$type<DeletionJobStatus>().notNull(),
+    storageKeys: jsonb('storage_keys').$type<string[]>().default([]).notNull(),
+    dbCleanedAt: timestamp('db_cleaned_at', { withTimezone: true }),
+    storageCleanedAt: timestamp('storage_cleaned_at', { withTimezone: true }),
+    attempts: integer('attempts').default(0).notNull(),
+    lastError: text('last_error'),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }).defaultNow().notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_document_deletion_jobs_doc_user').on(table.documentId, table.userId),
+    index('idx_document_deletion_jobs_status_retry').on(table.status, table.nextRetryAt),
+    check(
+      'chk_document_deletion_jobs_status',
+      sql`${table.status} IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')`,
+    ),
+  ],
+);
+
 export const schema = {
   users,
   sessions,
@@ -284,6 +316,7 @@ export const schema = {
   documentVersions,
   documentChunks,
   processingJobs,
+  documentDeletionJobs,
   conversations,
   messages,
   messageSources,

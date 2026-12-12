@@ -33,7 +33,9 @@ export { resetDatabase } from './reset.js';
 export { DEV_SEED_USER_EMAIL, seedDatabase } from './seed.js';
 export {
   conversations,
+  DELETION_JOB_STATUSES,
   documentChunks,
+  documentDeletionJobs,
   documentVersions,
   documents,
   JOB_STATUSES,
@@ -46,6 +48,7 @@ export {
   users,
   vector,
   VERSION_STATUSES,
+  type DeletionJobStatus,
   type JobStatus,
   type MessageRole,
   type VersionStatus,

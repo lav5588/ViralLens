@@ -346,5 +346,62 @@ export function createDocumentsRouter({
     res.status(200).json(versions);
   });
 
+  router.delete(
+    '/:documentId',
+    requireAuth,
+    originCheckMiddleware,
+    csrfMiddleware,
+    async (req, res) => {
+      const parsedParams = documentIdParamSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json(createValidationErrorResponse(parsedParams.error));
+        return;
+      }
+
+      const result = await documentStore.deleteDocument({
+        userId: req.auth!.userId,
+        documentId: parsedParams.data.documentId,
+        storageService,
+      });
+
+      if (!result) {
+        res.status(404).json(
+          createApiErrorResponse({
+            code: 'NOT_FOUND',
+            message: 'Document not found',
+          }),
+        );
+        return;
+      }
+
+      res.status(result.storageObjectsPendingCleanup ? 202 : 200).json(result);
+    },
+  );
+
+  router.get('/:documentId/deletion-status', requireAuth, async (req, res) => {
+    const parsedParams = documentIdParamSchema.safeParse(req.params);
+    if (!parsedParams.success) {
+      res.status(400).json(createValidationErrorResponse(parsedParams.error));
+      return;
+    }
+
+    const status = await documentStore.getDocumentDeletionStatus({
+      userId: req.auth!.userId,
+      documentId: parsedParams.data.documentId,
+    });
+
+    if (!status) {
+      res.status(404).json(
+        createApiErrorResponse({
+          code: 'NOT_FOUND',
+          message: 'Document deletion job not found',
+        }),
+      );
+      return;
+    }
+
+    res.status(200).json(status);
+  });
+
   return router;
 }
