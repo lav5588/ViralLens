@@ -46,7 +46,11 @@ describe('PostgreSQL + pgvector database foundation', () => {
     assert.equal(health.ok, true);
 
     const applied = await getAppliedMigrations(pool);
-    assert.deepEqual(applied, ['0001_enable_pgvector.sql', '0002_initial_schema.sql']);
+    assert.deepEqual(applied, [
+      '0001_enable_pgvector.sql',
+      '0002_initial_schema.sql',
+      '0003_auth_sessions.sql',
+    ]);
 
     const extResult = await pool.query<{ extname: string }>(
       `SELECT extname FROM pg_extension WHERE extname = 'vector'`,
@@ -62,6 +66,7 @@ describe('PostgreSQL + pgvector database foundation', () => {
     const tableNames = tablesResult.rows.map((r) => r.table_name);
     for (const expected of [
       'users',
+      'sessions',
       'documents',
       'document_versions',
       'document_chunks',

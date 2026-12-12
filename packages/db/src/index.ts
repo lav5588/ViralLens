@@ -42,6 +42,7 @@ export {
   messages,
   processingJobs,
   schema,
+  sessions,
   users,
   vector,
   VERSION_STATUSES,
