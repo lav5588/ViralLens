@@ -10,9 +10,13 @@ export const VERSION_STATUSES = ['UPLOADED', 'PROCESSING', 'COMPLETED', 'FAILED'
 export const versionStatusSchema = z.enum(VERSION_STATUSES);
 export type VersionStatus = z.infer<typeof versionStatusSchema>;
 
-export const JOB_STATUSES = ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'] as const;
+export const JOB_STATUSES = ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'] as const;
 export const jobStatusSchema = z.enum(JOB_STATUSES);
 export type JobStatus = z.infer<typeof jobStatusSchema>;
+
+export const DELETION_JOB_STATUSES = ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'] as const;
+export const deletionJobStatusSchema = z.enum(DELETION_JOB_STATUSES);
+export type DeletionJobStatus = z.infer<typeof deletionJobStatusSchema>;
 
 export const ALLOWED_DOCUMENT_MIME_TYPES = ['application/pdf'] as const;
 export const allowedDocumentMimeTypeSchema = z.enum(ALLOWED_DOCUMENT_MIME_TYPES);
@@ -130,6 +134,10 @@ export const deleteDocumentResponseSchema = z.object({
   documentId: uuidSchema,
   deleted: z.boolean(),
   storageObjectsPendingCleanup: z.boolean(),
+  status: deletionJobStatusSchema,
+  attempts: z.number().int().nonnegative(),
+  lastError: z.string().nullable(),
+  completedAt: isoTimestampSchema.nullable(),
 });
 export type DeleteDocumentResponse = z.infer<typeof deleteDocumentResponseSchema>;
 

@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
   apiErrorResponseSchema,
+  deleteDocumentResponseSchema,
   documentDetailSchema,
   documentUploadResponseSchema,
   listDocumentsResponseSchema,
@@ -26,6 +27,7 @@ class InMemoryStorageService implements StorageService {
   readonly objects = new Map<string, { body: Buffer; contentType: string }>();
   readonly deletedKeys: string[] = [];
   failNextUploadError: Error | null = null;
+  failNextDeleteError: Error | null = null;
 
   async upload(input: UploadObjectInput): Promise<UploadObjectResult> {
     if (this.failNextUploadError) {
@@ -66,6 +68,11 @@ class InMemoryStorageService implements StorageService {
   }
 
   async delete(key: string): Promise<void> {
+    if (this.failNextDeleteError) {
+      const err = this.failNextDeleteError;
+      this.failNextDeleteError = null;
+      throw err;
+    }
     this.deletedKeys.push(key);
     this.objects.delete(key);
   }
@@ -603,6 +610,136 @@ describe('Document and Version API', () => {
       assert.equal(v2.version.versionNumber, 2);
       assert.equal(v2.version.checksum, v1.version.checksum);
       assert.equal(server.storageService.objects.size, 2);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('deletes a document, removes storage objects, enforces ownership, and is idempotent', async () => {
+    const server = await startTestServer();
+    try {
+      const owner = await signupUser(server.baseUrl, 'delete-owner@example.com');
+      const other = await signupUser(server.baseUrl, 'delete-other@example.com');
+
+      const uploadRes = await fetch(`${server.baseUrl}/api/documents`, {
+        method: 'POST',
+        headers: { cookie: owner.cookieHeader, 'x-csrf-token': owner.csrfToken },
+        body: createPdfFormData({
+          content: makePdfBuffer('delete-me'),
+          filename: 'delete-me.pdf',
+          mimeType: 'application/pdf',
+          title: 'Delete Me',
+        }),
+      });
+      assert.equal(uploadRes.status, 201);
+      const uploaded = documentUploadResponseSchema.parse(await uploadRes.json());
+      assert.equal(server.storageService.objects.size, 1);
+
+      // Cross-user delete attempt returns 404 and leaves document/storage intact.
+      const crossDeleteRes = await fetch(
+        `${server.baseUrl}/api/documents/${uploaded.document.id}`,
+        {
+          method: 'DELETE',
+          headers: { cookie: other.cookieHeader, 'x-csrf-token': other.csrfToken },
+        },
+      );
+      assert.equal(crossDeleteRes.status, 404);
+      assert.equal(server.storageService.objects.size, 1);
+
+      // Owner deletes document.
+      const deleteRes = await fetch(`${server.baseUrl}/api/documents/${uploaded.document.id}`, {
+        method: 'DELETE',
+        headers: { cookie: owner.cookieHeader, 'x-csrf-token': owner.csrfToken },
+      });
+      assert.equal(deleteRes.status, 200);
+      const deletedPayload = deleteDocumentResponseSchema.parse(await deleteRes.json());
+      assert.equal(deletedPayload.documentId, uploaded.document.id);
+      assert.equal(deletedPayload.deleted, true);
+      assert.equal(deletedPayload.storageObjectsPendingCleanup, false);
+      assert.equal(deletedPayload.status, 'COMPLETED');
+      assert.equal(server.storageService.objects.size, 0);
+
+      // Document is no longer listed or accessible.
+      const detailRes = await fetch(`${server.baseUrl}/api/documents/${uploaded.document.id}`, {
+        headers: { cookie: owner.cookieHeader },
+      });
+      assert.equal(detailRes.status, 404);
+
+      // Deletion status endpoint reports COMPLETED.
+      const statusRes = await fetch(
+        `${server.baseUrl}/api/documents/${uploaded.document.id}/deletion-status`,
+        {
+          headers: { cookie: owner.cookieHeader },
+        },
+      );
+      assert.equal(statusRes.status, 200);
+      const statusPayload = deleteDocumentResponseSchema.parse(await statusRes.json());
+      assert.equal(statusPayload.status, 'COMPLETED');
+
+      // Repeated DELETE is idempotent.
+      const repeatRes = await fetch(`${server.baseUrl}/api/documents/${uploaded.document.id}`, {
+        method: 'DELETE',
+        headers: { cookie: owner.cookieHeader, 'x-csrf-token': owner.csrfToken },
+      });
+      assert.equal(repeatRes.status, 200);
+      const repeatPayload = deleteDocumentResponseSchema.parse(await repeatRes.json());
+      assert.equal(repeatPayload.status, 'COMPLETED');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('reports partial storage failure as 202 and completes on retry', async () => {
+    const server = await startTestServer();
+    try {
+      const owner = await signupUser(server.baseUrl, 'retry-del@example.com');
+      const uploadRes = await fetch(`${server.baseUrl}/api/documents`, {
+        method: 'POST',
+        headers: { cookie: owner.cookieHeader, 'x-csrf-token': owner.csrfToken },
+        body: createPdfFormData({
+          content: makePdfBuffer('retry-storage'),
+          filename: 'retry.pdf',
+          mimeType: 'application/pdf',
+          title: 'Retry Storage',
+        }),
+      });
+      assert.equal(uploadRes.status, 201);
+      const uploaded = documentUploadResponseSchema.parse(await uploadRes.json());
+
+      server.storageService.failNextDeleteError = new Error('S3 timeout');
+      const firstDeleteRes = await fetch(
+        `${server.baseUrl}/api/documents/${uploaded.document.id}`,
+        {
+          method: 'DELETE',
+          headers: { cookie: owner.cookieHeader, 'x-csrf-token': owner.csrfToken },
+        },
+      );
+      assert.equal(firstDeleteRes.status, 202);
+      const firstPayload = deleteDocumentResponseSchema.parse(await firstDeleteRes.json());
+      assert.equal(firstPayload.deleted, true);
+      assert.equal(firstPayload.storageObjectsPendingCleanup, true);
+      assert.equal(firstPayload.status, 'FAILED');
+      assert.equal(firstPayload.attempts, 1);
+      assert.equal(server.storageService.objects.size, 1);
+
+      // Document is already hidden from read endpoints.
+      const listRes = await fetch(`${server.baseUrl}/api/documents`, {
+        headers: { cookie: owner.cookieHeader },
+      });
+      assert.equal(listRes.status, 200);
+      const listed = listDocumentsResponseSchema.parse(await listRes.json());
+      assert.equal(listed.items.length, 0);
+
+      // Retry completes storage cleanup.
+      const retryRes = await fetch(`${server.baseUrl}/api/documents/${uploaded.document.id}`, {
+        method: 'DELETE',
+        headers: { cookie: owner.cookieHeader, 'x-csrf-token': owner.csrfToken },
+      });
+      assert.equal(retryRes.status, 200);
+      const retryPayload = deleteDocumentResponseSchema.parse(await retryRes.json());
+      assert.equal(retryPayload.storageObjectsPendingCleanup, false);
+      assert.equal(retryPayload.status, 'COMPLETED');
+      assert.equal(server.storageService.objects.size, 0);
     } finally {
       await server.close();
     }

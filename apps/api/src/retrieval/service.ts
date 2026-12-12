@@ -5,7 +5,7 @@ import {
   type Database,
   type DbExecutor,
 } from '@virallens/db';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   resolveRetrievalConfig,
   type RetrievalConfig,
@@ -154,7 +154,13 @@ function createPostgresScopeLookup(db: DbExecutor): RetrievalScopeLookup {
           currentVersionId: documents.currentVersionId,
         })
         .from(documents)
-        .where(and(eq(documents.id, documentId), eq(documents.userId, userId)))
+        .where(
+          and(
+            eq(documents.id, documentId),
+            eq(documents.userId, userId),
+            isNull(documents.deletedAt),
+          ),
+        )
         .limit(1);
 
       return row ?? null;
@@ -167,6 +173,14 @@ function createPostgresScopeLookup(db: DbExecutor): RetrievalScopeLookup {
           status: documentVersions.status,
         })
         .from(documentVersions)
+        .innerJoin(
+          documents,
+          and(
+            eq(documents.id, documentVersions.documentId),
+            eq(documents.userId, userId),
+            isNull(documents.deletedAt),
+          ),
+        )
         .where(
           and(
             eq(documentVersions.id, versionId),
@@ -224,6 +238,7 @@ function buildVectorSearchQuery(
       AND dv.user_id = dc.user_id
     WHERE dc.user_id = ${scope.userId}::uuid
       AND d.user_id = ${scope.userId}::uuid
+      AND d.deleted_at IS NULL
       AND dv.user_id = ${scope.userId}::uuid
       AND dv.status = 'COMPLETED'
       AND dc.embedding IS NOT NULL

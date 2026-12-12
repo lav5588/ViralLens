@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
+  conversations,
   documentChunks,
+  documentDeletionJobs,
   documents,
   documentVersions,
   processingJobs,
@@ -8,6 +10,8 @@ import {
   type Database,
 } from '@virallens/db';
 import type {
+  DeleteDocumentResponse,
+  DeletionJobStatus,
   DocumentDetail,
   DocumentSummary,
   DocumentUploadResponse,
@@ -19,7 +23,8 @@ import type {
   VersionSourceResponse,
   VersionStatusResponse,
 } from '@virallens/shared';
-import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { sanitizeStorageError, type StorageService } from '@virallens/storage';
+import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 export class DocumentNotFoundError extends Error {
   constructor(message = 'Document not found') {
@@ -78,6 +83,15 @@ export interface DocumentStore {
     userId: string;
     versionId: string;
   }): Promise<{ storageKey: string; mimeType: string; originalFilename: string } | null>;
+  deleteDocument(input: {
+    userId: string;
+    documentId: string;
+    storageService: StorageService;
+  }): Promise<DeleteDocumentResponse | null>;
+  getDocumentDeletionStatus(input: {
+    userId: string;
+    documentId: string;
+  }): Promise<DeleteDocumentResponse | null>;
 }
 
 function toDocumentVersion(row: typeof documentVersions.$inferSelect): DocumentVersion {
@@ -154,7 +168,13 @@ export class PostgresDocumentStore implements DocumentStore {
     const [row] = await this.db
       .select({ id: documents.id })
       .from(documents)
-      .where(and(eq(documents.id, input.documentId), eq(documents.userId, input.userId)))
+      .where(
+        and(
+          eq(documents.id, input.documentId),
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+        ),
+      )
       .limit(1);
 
     return Boolean(row);
@@ -224,7 +244,13 @@ export class PostgresDocumentStore implements DocumentStore {
       const [doc] = await tx
         .select()
         .from(documents)
-        .where(and(eq(documents.id, input.documentId), eq(documents.userId, input.userId)))
+        .where(
+          and(
+            eq(documents.id, input.documentId),
+            eq(documents.userId, input.userId),
+            isNull(documents.deletedAt),
+          ),
+        )
         .for('update');
 
       if (!doc) {
@@ -317,7 +343,7 @@ export class PostgresDocumentStore implements DocumentStore {
     const [countRow] = await this.db
       .select({ total: count() })
       .from(documents)
-      .where(eq(documents.userId, input.userId));
+      .where(and(eq(documents.userId, input.userId), isNull(documents.deletedAt)));
 
     const total = Number(countRow?.total ?? 0);
     const totalPages = total === 0 ? 0 : Math.ceil(total / input.limit);
@@ -325,7 +351,7 @@ export class PostgresDocumentStore implements DocumentStore {
     const docRows = await this.db
       .select()
       .from(documents)
-      .where(eq(documents.userId, input.userId))
+      .where(and(eq(documents.userId, input.userId), isNull(documents.deletedAt)))
       .orderBy(desc(documents.updatedAt), desc(documents.createdAt))
       .limit(input.limit)
       .offset(offset);
@@ -376,7 +402,13 @@ export class PostgresDocumentStore implements DocumentStore {
     const [doc] = await this.db
       .select()
       .from(documents)
-      .where(and(eq(documents.id, input.documentId), eq(documents.userId, input.userId)))
+      .where(
+        and(
+          eq(documents.id, input.documentId),
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+        ),
+      )
       .limit(1);
 
     if (!doc) {
@@ -459,8 +491,18 @@ export class PostgresDocumentStore implements DocumentStore {
     versionId: string;
   }): Promise<VersionStatusResponse | null> {
     const [versionRow] = await this.db
-      .select()
+      .select({
+        version: documentVersions,
+      })
       .from(documentVersions)
+      .innerJoin(
+        documents,
+        and(
+          eq(documents.id, documentVersions.documentId),
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+        ),
+      )
       .where(
         and(eq(documentVersions.id, input.versionId), eq(documentVersions.userId, input.userId)),
       )
@@ -470,12 +512,14 @@ export class PostgresDocumentStore implements DocumentStore {
       return null;
     }
 
+    const version = versionRow.version;
+
     const [jobRow] = await this.db
       .select()
       .from(processingJobs)
       .where(
         and(
-          eq(processingJobs.documentVersionId, versionRow.id),
+          eq(processingJobs.documentVersionId, version.id),
           eq(processingJobs.userId, input.userId),
         ),
       )
@@ -483,13 +527,13 @@ export class PostgresDocumentStore implements DocumentStore {
       .limit(1);
 
     return {
-      versionId: versionRow.id,
-      documentId: versionRow.documentId,
-      versionNumber: versionRow.versionNumber,
-      status: versionRow.status,
-      pageCount: versionRow.pageCount,
-      errorMessage: versionRow.errorMessage,
-      processedAt: versionRow.processedAt ? versionRow.processedAt.toISOString() : null,
+      versionId: version.id,
+      documentId: version.documentId,
+      versionNumber: version.versionNumber,
+      status: version.status,
+      pageCount: version.pageCount,
+      errorMessage: version.errorMessage,
+      processedAt: version.processedAt ? version.processedAt.toISOString() : null,
       job: jobRow ? toProcessingJob(jobRow) : null,
     };
   }
@@ -510,7 +554,11 @@ export class PostgresDocumentStore implements DocumentStore {
       .from(documentVersions)
       .innerJoin(
         documents,
-        and(eq(documents.id, documentVersions.documentId), eq(documents.userId, input.userId)),
+        and(
+          eq(documents.id, documentVersions.documentId),
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+        ),
       )
       .where(
         and(eq(documentVersions.id, input.versionId), eq(documentVersions.userId, input.userId)),
@@ -560,6 +608,14 @@ export class PostgresDocumentStore implements DocumentStore {
         originalFilename: documentVersions.originalFilename,
       })
       .from(documentVersions)
+      .innerJoin(
+        documents,
+        and(
+          eq(documents.id, documentVersions.documentId),
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+        ),
+      )
       .where(
         and(eq(documentVersions.id, input.versionId), eq(documentVersions.userId, input.userId)),
       )
@@ -567,6 +623,343 @@ export class PostgresDocumentStore implements DocumentStore {
 
     return versionRow ?? null;
   }
+
+  async getDocumentDeletionStatus(input: {
+    userId: string;
+    documentId: string;
+  }): Promise<DeleteDocumentResponse | null> {
+    const [job] = await this.db
+      .select()
+      .from(documentDeletionJobs)
+      .where(
+        and(
+          eq(documentDeletionJobs.documentId, input.documentId),
+          eq(documentDeletionJobs.userId, input.userId),
+        ),
+      )
+      .limit(1);
+
+    if (!job) {
+      return null;
+    }
+
+    return toDeleteDocumentResponse(job);
+  }
+
+  async deleteDocument(input: {
+    userId: string;
+    documentId: string;
+    storageService: StorageService;
+  }): Promise<DeleteDocumentResponse | null> {
+    const job = await withTransaction(this.db, async (tx) => {
+      const [existingJob] = await tx
+        .select()
+        .from(documentDeletionJobs)
+        .where(
+          and(
+            eq(documentDeletionJobs.documentId, input.documentId),
+            eq(documentDeletionJobs.userId, input.userId),
+          ),
+        )
+        .for('update')
+        .limit(1);
+
+      if (existingJob) {
+        return existingJob;
+      }
+
+      const [doc] = await tx
+        .select()
+        .from(documents)
+        .where(and(eq(documents.id, input.documentId), eq(documents.userId, input.userId)))
+        .for('update')
+        .limit(1);
+
+      if (!doc) {
+        return null;
+      }
+
+      const now = new Date();
+      await tx
+        .update(documents)
+        .set({
+          deletedAt: doc.deletedAt ?? now,
+          currentVersionId: null,
+          updatedAt: now,
+        })
+        .where(and(eq(documents.id, doc.id), eq(documents.userId, input.userId)));
+
+      const versionRows = await tx
+        .select({
+          id: documentVersions.id,
+          storageKey: documentVersions.storageKey,
+        })
+        .from(documentVersions)
+        .where(
+          and(eq(documentVersions.documentId, doc.id), eq(documentVersions.userId, input.userId)),
+        );
+
+      const versionIds = versionRows.map((row) => row.id);
+      const storageKeys = Array.from(new Set(versionRows.map((row) => row.storageKey)));
+
+      if (versionIds.length > 0) {
+        await tx
+          .update(processingJobs)
+          .set({
+            status: 'CANCELLED',
+            completedAt: now,
+            leaseExpiresAt: null,
+            workerId: null,
+            errorMessage: 'Cancelled due to document deletion',
+          })
+          .where(
+            and(
+              eq(processingJobs.userId, input.userId),
+              inArray(processingJobs.documentVersionId, versionIds),
+              inArray(processingJobs.status, ['PENDING', 'RUNNING']),
+            ),
+          );
+      }
+
+      await tx
+        .update(conversations)
+        .set({
+          selectedDocumentId: null,
+          selectedVersionId: null,
+          updatedAt: now,
+        })
+        .where(
+          and(eq(conversations.userId, input.userId), eq(conversations.selectedDocumentId, doc.id)),
+        );
+
+      const [createdJob] = await tx
+        .insert(documentDeletionJobs)
+        .values({
+          documentId: doc.id,
+          userId: input.userId,
+          status: 'PENDING',
+          storageKeys,
+          attempts: 0,
+          nextRetryAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      if (!createdJob) {
+        throw new Error('Failed to create document deletion outbox job');
+      }
+
+      return createdJob;
+    });
+
+    if (!job) {
+      return null;
+    }
+
+    if (job.status === 'COMPLETED') {
+      return toDeleteDocumentResponse(job);
+    }
+
+    return executePostgresDeletionJob(this.db, job, input.storageService);
+  }
+}
+
+function toDeleteDocumentResponse(
+  job: typeof documentDeletionJobs.$inferSelect,
+): DeleteDocumentResponse {
+  return {
+    documentId: job.documentId,
+    deleted: true,
+    storageObjectsPendingCleanup: job.status !== 'COMPLETED',
+    status: job.status,
+    attempts: job.attempts,
+    lastError: job.lastError,
+    completedAt: job.completedAt ? job.completedAt.toISOString() : null,
+  };
+}
+
+/**
+ * Executes or retries a document deletion outbox job:
+ * 1) Applies the message/citation deletion policy and removes DB records.
+ * 2) Deletes all snapshotted storage objects and marks COMPLETED only after confirmation.
+ */
+export async function executePostgresDeletionJob(
+  db: Database,
+  initialJob: typeof documentDeletionJobs.$inferSelect,
+  storageService: StorageService,
+): Promise<DeleteDocumentResponse> {
+  if (initialJob.status === 'COMPLETED') {
+    return toDeleteDocumentResponse(initialJob);
+  }
+
+  const startedNow = new Date();
+  await db
+    .update(documentDeletionJobs)
+    .set({
+      status: 'RUNNING',
+      startedAt: initialJob.startedAt ?? startedNow,
+      updatedAt: startedNow,
+    })
+    .where(eq(documentDeletionJobs.id, initialJob.id));
+
+  let job = initialJob;
+
+  if (!job.dbCleanedAt) {
+    const dbCleanedNow = new Date();
+    await withTransaction(db, async (tx) => {
+      // Policy: delete assistant messages whose evidence came exclusively from the deleted document.
+      await tx.execute(sql`
+        DELETE FROM messages m
+        WHERE m.user_id = ${job.userId}::uuid
+          AND m.role = 'ASSISTANT'
+          AND EXISTS (
+            SELECT 1
+            FROM message_sources ms
+            INNER JOIN document_chunks dc
+              ON dc.id = ms.chunk_id
+              AND dc.user_id = ms.user_id
+            WHERE ms.message_id = m.id
+              AND ms.user_id = m.user_id
+              AND dc.document_id = ${job.documentId}::uuid
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM message_sources ms
+            INNER JOIN document_chunks dc
+              ON dc.id = ms.chunk_id
+              AND dc.user_id = ms.user_id
+            WHERE ms.message_id = m.id
+              AND ms.user_id = m.user_id
+              AND dc.document_id <> ${job.documentId}::uuid
+          )
+      `);
+
+      // Policy: remove citations to deleted chunks on mixed-evidence messages while preserving the message.
+      await tx.execute(sql`
+        DELETE FROM message_sources ms
+        USING document_chunks dc
+        WHERE ms.chunk_id = dc.id
+          AND ms.user_id = dc.user_id
+          AND ms.user_id = ${job.userId}::uuid
+          AND dc.document_id = ${job.documentId}::uuid
+      `);
+
+      await tx
+        .delete(documentChunks)
+        .where(
+          and(eq(documentChunks.documentId, job.documentId), eq(documentChunks.userId, job.userId)),
+        );
+
+      const versionRows = await tx
+        .select({ id: documentVersions.id })
+        .from(documentVersions)
+        .where(
+          and(
+            eq(documentVersions.documentId, job.documentId),
+            eq(documentVersions.userId, job.userId),
+          ),
+        );
+
+      const versionIds = versionRows.map((row) => row.id);
+      if (versionIds.length > 0) {
+        await tx
+          .delete(processingJobs)
+          .where(
+            and(
+              eq(processingJobs.userId, job.userId),
+              inArray(processingJobs.documentVersionId, versionIds),
+            ),
+          );
+      }
+
+      await tx
+        .update(conversations)
+        .set({
+          selectedDocumentId: null,
+          selectedVersionId: null,
+          updatedAt: dbCleanedNow,
+        })
+        .where(
+          and(
+            eq(conversations.userId, job.userId),
+            eq(conversations.selectedDocumentId, job.documentId),
+          ),
+        );
+
+      await tx
+        .update(documents)
+        .set({ currentVersionId: null, updatedAt: dbCleanedNow })
+        .where(and(eq(documents.id, job.documentId), eq(documents.userId, job.userId)));
+
+      await tx
+        .delete(documentVersions)
+        .where(
+          and(
+            eq(documentVersions.documentId, job.documentId),
+            eq(documentVersions.userId, job.userId),
+          ),
+        );
+
+      await tx
+        .delete(documents)
+        .where(and(eq(documents.id, job.documentId), eq(documents.userId, job.userId)));
+
+      const [updated] = await tx
+        .update(documentDeletionJobs)
+        .set({
+          dbCleanedAt: dbCleanedNow,
+          updatedAt: dbCleanedNow,
+        })
+        .where(eq(documentDeletionJobs.id, job.id))
+        .returning();
+
+      if (updated) {
+        job = updated;
+      }
+    });
+  }
+
+  if (!job.storageCleanedAt) {
+    try {
+      for (const storageKey of job.storageKeys) {
+        await storageService.delete(storageKey);
+      }
+    } catch (error) {
+      const sanitized = sanitizeStorageError(error);
+      const nextAttempts = job.attempts + 1;
+      const backoffMs = Math.min(300_000, 5_000 * 2 ** Math.min(nextAttempts, 6));
+      const failedAt = new Date();
+      const [failedJob] = await db
+        .update(documentDeletionJobs)
+        .set({
+          status: 'FAILED',
+          attempts: nextAttempts,
+          lastError: sanitized,
+          nextRetryAt: new Date(failedAt.getTime() + backoffMs),
+          updatedAt: failedAt,
+        })
+        .where(eq(documentDeletionJobs.id, job.id))
+        .returning();
+
+      return toDeleteDocumentResponse(failedJob ?? job);
+    }
+  }
+
+  const completedAt = new Date();
+  const [completedJob] = await db
+    .update(documentDeletionJobs)
+    .set({
+      status: 'COMPLETED',
+      storageCleanedAt: job.storageCleanedAt ?? completedAt,
+      completedAt,
+      lastError: null,
+      updatedAt: completedAt,
+    })
+    .where(eq(documentDeletionJobs.id, job.id))
+    .returning();
+
+  return toDeleteDocumentResponse(completedJob ?? job);
 }
 
 interface StoredDocumentRecord {
@@ -574,6 +967,7 @@ interface StoredDocumentRecord {
   userId: string;
   title: string;
   currentVersionId: string | null;
+  deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -599,12 +993,24 @@ interface StoredJobRecord {
   id: string;
   documentVersionId: string;
   userId: string;
-  status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   attempts: number;
   errorMessage: string | null;
   startedAt: Date | null;
   completedAt: Date | null;
   createdAt: Date;
+}
+
+interface StoredDeletionJobRecord {
+  documentId: string;
+  userId: string;
+  status: DeletionJobStatus;
+  storageKeys: string[];
+  dbCleanedAt: Date | null;
+  storageCleanedAt: Date | null;
+  attempts: number;
+  lastError: string | null;
+  completedAt: Date | null;
 }
 
 /**
@@ -614,6 +1020,7 @@ export class InMemoryDocumentStore implements DocumentStore {
   private readonly docs = new Map<string, StoredDocumentRecord>();
   private readonly versions = new Map<string, StoredVersionRecord>();
   private readonly jobs = new Map<string, StoredJobRecord>();
+  private readonly deletionJobs = new Map<string, StoredDeletionJobRecord>();
   private readonly chunksByVersionId = new Map<string, SourceChunk[]>();
   private readonly docLocks = new Map<string, Promise<void>>();
 
@@ -645,7 +1052,7 @@ export class InMemoryDocumentStore implements DocumentStore {
 
   async documentExistsForUser(input: { userId: string; documentId: string }): Promise<boolean> {
     const doc = this.docs.get(input.documentId);
-    return Boolean(doc && doc.userId === input.userId);
+    return Boolean(doc && doc.userId === input.userId && doc.deletedAt === null);
   }
 
   async createDocumentWithInitialVersion(
@@ -657,6 +1064,7 @@ export class InMemoryDocumentStore implements DocumentStore {
       userId: input.userId,
       title: input.title,
       currentVersionId: null,
+      deletedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -703,7 +1111,7 @@ export class InMemoryDocumentStore implements DocumentStore {
   async addDocumentVersion(input: AddDocumentVersionInput): Promise<DocumentUploadResponse> {
     return this.withDocumentLock(input.documentId, () => {
       const doc = this.docs.get(input.documentId);
-      if (!doc || doc.userId !== input.userId) {
+      if (!doc || doc.userId !== input.userId || doc.deletedAt !== null) {
         throw new DocumentNotFoundError();
       }
 
@@ -771,7 +1179,7 @@ export class InMemoryDocumentStore implements DocumentStore {
     limit: number;
   }): Promise<ListDocumentsResponse> {
     const all = Array.from(this.docs.values())
-      .filter((doc) => doc.userId === input.userId)
+      .filter((doc) => doc.userId === input.userId && doc.deletedAt === null)
       .sort(
         (a, b) =>
           b.updatedAt.getTime() - a.updatedAt.getTime() ||
@@ -811,7 +1219,7 @@ export class InMemoryDocumentStore implements DocumentStore {
     documentId: string;
   }): Promise<DocumentDetail | null> {
     const doc = this.docs.get(input.documentId);
-    if (!doc || doc.userId !== input.userId) {
+    if (!doc || doc.userId !== input.userId || doc.deletedAt !== null) {
       return null;
     }
 
@@ -873,6 +1281,11 @@ export class InMemoryDocumentStore implements DocumentStore {
       return null;
     }
 
+    const doc = this.docs.get(version.documentId);
+    if (!doc || doc.userId !== input.userId || doc.deletedAt !== null) {
+      return null;
+    }
+
     const matchingJobs = Array.from(this.jobs.values())
       .filter((j) => j.documentVersionId === version.id && j.userId === input.userId)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
@@ -901,7 +1314,7 @@ export class InMemoryDocumentStore implements DocumentStore {
     }
 
     const doc = this.docs.get(version.documentId);
-    if (!doc || doc.userId !== input.userId) {
+    if (!doc || doc.userId !== input.userId || doc.deletedAt !== null) {
       return null;
     }
 
@@ -925,10 +1338,155 @@ export class InMemoryDocumentStore implements DocumentStore {
       return null;
     }
 
+    const doc = this.docs.get(version.documentId);
+    if (!doc || doc.userId !== input.userId || doc.deletedAt !== null) {
+      return null;
+    }
+
     return {
       storageKey: version.storageKey,
       mimeType: version.mimeType,
       originalFilename: version.originalFilename,
     };
+  }
+
+  async getDocumentDeletionStatus(input: {
+    userId: string;
+    documentId: string;
+  }): Promise<DeleteDocumentResponse | null> {
+    const job = this.deletionJobs.get(`${input.userId}:${input.documentId}`);
+    if (!job) {
+      return null;
+    }
+    return {
+      documentId: job.documentId,
+      deleted: true,
+      storageObjectsPendingCleanup: job.status !== 'COMPLETED',
+      status: job.status,
+      attempts: job.attempts,
+      lastError: job.lastError,
+      completedAt: job.completedAt ? job.completedAt.toISOString() : null,
+    };
+  }
+
+  async deleteDocument(input: {
+    userId: string;
+    documentId: string;
+    storageService: StorageService;
+  }): Promise<DeleteDocumentResponse | null> {
+    return this.withDocumentLock(input.documentId, async () => {
+      const key = `${input.userId}:${input.documentId}`;
+      let job = this.deletionJobs.get(key);
+
+      if (!job) {
+        const doc = this.docs.get(input.documentId);
+        if (!doc || doc.userId !== input.userId) {
+          return null;
+        }
+
+        const now = new Date();
+        doc.deletedAt = doc.deletedAt ?? now;
+        doc.currentVersionId = null;
+        doc.updatedAt = now;
+
+        const docVersions = Array.from(this.versions.values()).filter(
+          (v) => v.documentId === doc.id && v.userId === input.userId,
+        );
+        const versionIds = new Set(docVersions.map((v) => v.id));
+        const storageKeys = Array.from(new Set(docVersions.map((v) => v.storageKey)));
+
+        for (const processingJob of this.jobs.values()) {
+          if (
+            processingJob.userId === input.userId &&
+            versionIds.has(processingJob.documentVersionId) &&
+            (processingJob.status === 'PENDING' || processingJob.status === 'RUNNING')
+          ) {
+            processingJob.status = 'CANCELLED';
+            processingJob.completedAt = now;
+            processingJob.errorMessage = 'Cancelled due to document deletion';
+          }
+        }
+
+        job = {
+          documentId: doc.id,
+          userId: input.userId,
+          status: 'PENDING',
+          storageKeys,
+          dbCleanedAt: null,
+          storageCleanedAt: null,
+          attempts: 0,
+          lastError: null,
+          completedAt: null,
+        };
+        this.deletionJobs.set(key, job);
+      }
+
+      if (job.status === 'COMPLETED') {
+        return {
+          documentId: job.documentId,
+          deleted: true,
+          storageObjectsPendingCleanup: false,
+          status: 'COMPLETED',
+          attempts: job.attempts,
+          lastError: null,
+          completedAt: job.completedAt ? job.completedAt.toISOString() : null,
+        };
+      }
+
+      job.status = 'RUNNING';
+      if (!job.dbCleanedAt) {
+        const docVersions = Array.from(this.versions.values()).filter(
+          (v) => v.documentId === input.documentId && v.userId === input.userId,
+        );
+        for (const version of docVersions) {
+          this.chunksByVersionId.delete(version.id);
+          for (const [jobId, processingJob] of this.jobs.entries()) {
+            if (processingJob.documentVersionId === version.id) {
+              this.jobs.delete(jobId);
+            }
+          }
+          this.versions.delete(version.id);
+        }
+        this.docs.delete(input.documentId);
+        job.dbCleanedAt = new Date();
+      }
+
+      if (!job.storageCleanedAt) {
+        try {
+          for (const storageKey of job.storageKeys) {
+            await input.storageService.delete(storageKey);
+          }
+        } catch (error) {
+          job.attempts += 1;
+          job.status = 'FAILED';
+          job.lastError = sanitizeStorageError(error);
+          return {
+            documentId: job.documentId,
+            deleted: true,
+            storageObjectsPendingCleanup: true,
+            status: job.status,
+            attempts: job.attempts,
+            lastError: job.lastError,
+            completedAt: null,
+          };
+        }
+      }
+
+      const completedAt = new Date();
+      job.storageCleanedAt = job.storageCleanedAt ?? completedAt;
+      job.completedAt = completedAt;
+      job.status = 'COMPLETED';
+      job.lastError = null;
+
+      return {
+        documentId: job.documentId,
+        deleted: true,
+        storageObjectsPendingCleanup: false,
+        status: 'COMPLETED',
+        attempts: job.attempts,
+        lastError: null,
+        completedAt: completedAt.toISOString(),
+      };
+    });
   }
 }

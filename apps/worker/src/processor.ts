@@ -13,6 +13,7 @@ import {
   claimNextPendingJob,
   completeJobSuccess,
   failJob,
+  processNextDeletionJob,
   renewJobLease,
   type ClaimedJob,
 } from './job-repository.js';
@@ -70,7 +71,7 @@ function sanitizeErrorForStorage(error: unknown): { message: string; retryable: 
 export async function processClaimedJob(
   job: ClaimedJob,
   deps: WorkerDependencies,
-): Promise<'completed' | 'requeued' | 'failed'> {
+): Promise<'completed' | 'requeued' | 'failed' | 'cancelled'> {
   const leaseIntervalMs = Math.max(1000, Math.floor(deps.config.leaseDurationMs / 3));
   const leaseTimer = setInterval(() => {
     void renewJobLease(deps.db, {
@@ -129,7 +130,7 @@ export async function processClaimedJob(
       embedding: embeddings[index]!,
     }));
 
-    await completeJobSuccess(deps.db, {
+    const completionStatus = await completeJobSuccess(deps.db, {
       jobId: job.jobId,
       documentVersionId: job.documentVersionId,
       documentId: job.documentId,
@@ -137,6 +138,13 @@ export async function processClaimedJob(
       pageCount: extracted.pageCount,
       chunks: embeddedChunks,
     });
+
+    if (completionStatus === 'cancelled') {
+      console.info(
+        `[worker] skipped promotion for cancelled/deleted job=${job.jobId} document=${job.documentId} version=${job.documentVersionId}`,
+      );
+      return 'cancelled';
+    }
 
     console.info(
       `[worker] completed job=${job.jobId} document=${job.documentId} version=${job.documentVersionId} pages=${String(extracted.pageCount)} chunks=${String(chunks.length)}`,
@@ -168,6 +176,11 @@ export async function processClaimedJob(
  * Claims and processes at most one pending job. Returns true if a job was processed.
  */
 export async function runWorkerIteration(deps: WorkerDependencies): Promise<boolean> {
+  const processedDeletion = await processNextDeletionJob(deps.db, deps.storage);
+  if (processedDeletion) {
+    return true;
+  }
+
   const job = await claimNextPendingJob(deps.db, {
     workerId: deps.config.workerId,
     leaseDurationMs: deps.config.leaseDurationMs,

@@ -5,7 +5,7 @@ import type {
   ListConversationsResponse,
   SendMessageResponse,
 } from '@virallens/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import {
   resolveAndValidateRetrievalScope,
   type RetrievalScopeLookup,
@@ -45,7 +45,13 @@ export function createPostgresChatScopeLookup(getDb: () => Database): RetrievalS
           currentVersionId: documents.currentVersionId,
         })
         .from(documents)
-        .where(and(eq(documents.id, documentId), eq(documents.userId, userId)))
+        .where(
+          and(
+            eq(documents.id, documentId),
+            eq(documents.userId, userId),
+            isNull(documents.deletedAt),
+          ),
+        )
         .limit(1);
 
       return doc ?? null;
@@ -59,6 +65,14 @@ export function createPostgresChatScopeLookup(getDb: () => Database): RetrievalS
           status: documentVersions.status,
         })
         .from(documentVersions)
+        .innerJoin(
+          documents,
+          and(
+            eq(documents.id, documentVersions.documentId),
+            eq(documents.userId, userId),
+            isNull(documents.deletedAt),
+          ),
+        )
         .where(
           and(
             eq(documentVersions.id, versionId),
