@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm run test
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+      - quality
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: virallens
+          POSTGRES_PASSWORD: virallens_test_password
+          POSTGRES_DB: virallens_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U virallens -d virallens_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run database migrations
+        env:
+          DATABASE_URL: postgresql://virallens:virallens_test_password@localhost:5432/virallens_test
+        run: npm run db:migrate:test
+
+      - name: Run integration tests
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://virallens:virallens_test_password@localhost:5432/virallens_test
+        run: npm run test:integration
+
+  build:
+    name: Production build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+      - quality
+      - integration
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build applications
+        env:
+          # Build-time placeholders only. Never put real secrets in workflow files.
+          NODE_ENV: production
+          DATABASE_URL: postgresql://virallens:placeholder@localhost:5432/virallens
+          AUTH_SECRET: ci-only-placeholder-secret-not-for-production
+          S3_ENDPOINT: http://localhost:8333
+          S3_REGION: us-east-1
+          S3_BUCKET: virallens-ci
+          S3_ACCESS_KEY: ci-access-key
+          S3_SECRET_KEY: ci-secret-key
+        run: npm run build
