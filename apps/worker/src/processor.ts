@@ -72,6 +72,7 @@ export async function processClaimedJob(
   job: ClaimedJob,
   deps: WorkerDependencies,
 ): Promise<'completed' | 'requeued' | 'failed' | 'cancelled'> {
+  const startedAt = Date.now();
   const leaseIntervalMs = Math.max(1000, Math.floor(deps.config.leaseDurationMs / 3));
   const leaseTimer = setInterval(() => {
     void renewJobLease(deps.db, {
@@ -139,19 +140,37 @@ export async function processClaimedJob(
       chunks: embeddedChunks,
     });
 
+    const durationMs = Math.max(0, Date.now() - startedAt);
     if (completionStatus === 'cancelled') {
       console.info(
-        `[worker] skipped promotion for cancelled/deleted job=${job.jobId} document=${job.documentId} version=${job.documentVersionId}`,
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          event: 'worker_job_cancelled',
+          jobId: job.jobId,
+          documentId: job.documentId,
+          versionId: job.documentVersionId,
+          durationMs,
+        }),
       );
       return 'cancelled';
     }
 
     console.info(
-      `[worker] completed job=${job.jobId} document=${job.documentId} version=${job.documentVersionId} pages=${String(extracted.pageCount)} chunks=${String(chunks.length)}`,
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        event: 'worker_job_completed',
+        jobId: job.jobId,
+        documentId: job.documentId,
+        versionId: job.documentVersionId,
+        pages: extracted.pageCount,
+        chunks: chunks.length,
+        durationMs,
+      }),
     );
 
     return 'completed';
   } catch (error) {
+    const durationMs = Math.max(0, Date.now() - startedAt);
     const { message, retryable } = sanitizeErrorForStorage(error);
     const outcome = await failJob(deps.db, {
       jobId: job.jobId,
@@ -163,7 +182,17 @@ export async function processClaimedJob(
     });
 
     console.warn(
-      `[worker] ${outcome} job=${job.jobId} document=${job.documentId} version=${job.documentVersionId} attempt=${String(job.attempts)}/${String(deps.config.maxJobAttempts)} reason="${message}"`,
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        event: `worker_job_${outcome}`,
+        jobId: job.jobId,
+        documentId: job.documentId,
+        versionId: job.documentVersionId,
+        attempt: job.attempts,
+        maxAttempts: deps.config.maxJobAttempts,
+        durationMs,
+        errorMessage: message,
+      }),
     );
 
     return outcome;

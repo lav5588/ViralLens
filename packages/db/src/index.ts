@@ -17,6 +17,7 @@ export {
   getDb,
   getDbPool,
   withTransaction,
+  withUserContext,
   type Database,
   type DatabaseHealthResult,
   type DatabaseTransaction,

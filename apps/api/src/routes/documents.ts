@@ -22,6 +22,7 @@ import type { DocumentConfig } from '../documents/config.js';
 import { DocumentNotFoundError, type DocumentStore } from '../documents/store.js';
 import { validatePdfUpload } from '../documents/validation.js';
 import { requireAuth } from '../middleware/auth.js';
+import { logOperationalEvent } from '../middleware/security.js';
 
 export interface DocumentsRouterDependencies {
   documentStore: DocumentStore;
@@ -29,6 +30,7 @@ export interface DocumentsRouterDependencies {
   config: DocumentConfig;
   originCheckMiddleware: RequestHandler;
   csrfMiddleware: RequestHandler;
+  uploadRateLimitMiddleware?: RequestHandler;
 }
 
 function createSinglePdfUploadMiddleware(maxUploadSizeBytes: number): RequestHandler {
@@ -126,15 +128,19 @@ export function createDocumentsRouter({
   config,
   originCheckMiddleware,
   csrfMiddleware,
+  uploadRateLimitMiddleware,
 }: DocumentsRouterDependencies): Router {
   const router = Router();
   const uploadSinglePdf = createSinglePdfUploadMiddleware(config.maxUploadSizeBytes);
+  const rateLimitUpload: RequestHandler =
+    uploadRateLimitMiddleware ?? ((_req, _res, next) => next());
 
   router.post(
     '/',
     requireAuth,
     originCheckMiddleware,
     csrfMiddleware,
+    rateLimitUpload,
     uploadSinglePdf,
     async (req, res) => {
       const validation = validatePdfUpload(req.file, {
@@ -230,6 +236,7 @@ export function createDocumentsRouter({
     requireAuth,
     originCheckMiddleware,
     csrfMiddleware,
+    rateLimitUpload,
     async (req, res, next) => {
       const parsedParams = documentIdParamSchema.safeParse(req.params);
       if (!parsedParams.success) {
@@ -372,6 +379,17 @@ export function createDocumentsRouter({
           }),
         );
         return;
+      }
+
+      if (result.storageObjectsPendingCleanup) {
+        logOperationalEvent({
+          event: 'document_deletion_storage_pending',
+          level: 'warn',
+          ...(req.requestId ? { requestId: req.requestId } : {}),
+          userId: req.auth!.userId,
+          documentId: parsedParams.data.documentId,
+          ...(result.lastError ? { errorMessage: result.lastError } : {}),
+        });
       }
 
       res.status(result.storageObjectsPendingCleanup ? 202 : 200).json(result);

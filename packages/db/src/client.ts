@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool, type PoolClient } from 'pg';
 import { parseDatabaseConfig, sanitizeDbError, type DatabaseConfig } from './config.js';
@@ -101,4 +102,26 @@ export async function withTransaction<T>(
   fn: (tx: DatabaseTransaction) => Promise<T>,
 ): Promise<T> {
   return db.transaction(fn);
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Executes a callback inside a PostgreSQL transaction with Row-Level Security (RLS)
+ * enforced for `userId` via `SET LOCAL ROLE virallens_rls_user` and `app.current_user_id`.
+ */
+export async function withUserContext<T>(
+  db: Database,
+  userId: string,
+  fn: (tx: DatabaseTransaction) => Promise<T>,
+): Promise<T> {
+  if (!UUID_PATTERN.test(userId)) {
+    throw new Error('withUserContext requires a valid UUID userId');
+  }
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL ROLE virallens_rls_user`);
+    await tx.execute(sql`SELECT set_config('app.current_user_id', ${userId}, true)`);
+    return fn(tx);
+  });
 }

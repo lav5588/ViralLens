@@ -36,57 +36,86 @@ function createRuntimeDependencies(): WorkerDependencies {
 /**
  * Starts the background worker process with job polling, stale-lease recovery, and shutdown handlers.
  */
-export function startWorker(customDeps?: WorkerDependencies): () => void {
+export function startWorker(customDeps?: WorkerDependencies): () => Promise<void> {
   const readiness = getWorkerReadiness();
   const deps = customDeps ?? createRuntimeDependencies();
   console.info(
-    `[worker] ready (${readiness.status}) id=${deps.config.workerId} at ${readiness.timestamp}`,
+    JSON.stringify({
+      timestamp: readiness.timestamp,
+      event: 'worker_ready',
+      workerId: deps.config.workerId,
+      status: readiness.status,
+    }),
   );
 
   let stopped = false;
-  let processing = false;
-  let recovering = false;
+  let activePollPromise: Promise<void> | null = null;
+  let activeRecoveryPromise: Promise<void> | null = null;
 
-  const poll = async (): Promise<void> => {
-    if (stopped || processing) {
-      return;
+  const poll = (): Promise<void> => {
+    if (stopped || activePollPromise) {
+      return activePollPromise ?? Promise.resolve();
     }
-    processing = true;
-    try {
-      while (!stopped) {
-        const processed = await runWorkerIteration(deps);
-        if (!processed) {
-          break;
+    activePollPromise = (async () => {
+      try {
+        while (!stopped) {
+          const processed = await runWorkerIteration(deps);
+          if (!processed) {
+            break;
+          }
         }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.error(
+          JSON.stringify({
+            timestamp: new Date().toISOString(),
+            event: 'worker_poll_error',
+            workerId: deps.config.workerId,
+            errorMessage: msg,
+          }),
+        );
+      } finally {
+        activePollPromise = null;
       }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error(`[worker] poll iteration error: ${msg}`);
-    } finally {
-      processing = false;
-    }
+    })();
+    return activePollPromise;
   };
 
-  const recoverStale = async (): Promise<void> => {
-    if (stopped || recovering) {
-      return;
+  const recoverStale = (): Promise<void> => {
+    if (stopped || activeRecoveryPromise) {
+      return activeRecoveryPromise ?? Promise.resolve();
     }
-    recovering = true;
-    try {
-      const result = await recoverStaleRunningJobs(deps.db, {
-        maxAttempts: deps.config.maxJobAttempts,
-      });
-      if (result.requeued > 0 || result.failed > 0) {
-        console.info(
-          `[worker] stale lease recovery: requeued=${String(result.requeued)} failed=${String(result.failed)}`,
+    activeRecoveryPromise = (async () => {
+      try {
+        const result = await recoverStaleRunningJobs(deps.db, {
+          maxAttempts: deps.config.maxJobAttempts,
+        });
+        if (result.requeued > 0 || result.failed > 0) {
+          console.info(
+            JSON.stringify({
+              timestamp: new Date().toISOString(),
+              event: 'worker_stale_recovery',
+              workerId: deps.config.workerId,
+              requeued: result.requeued,
+              failed: result.failed,
+            }),
+          );
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.error(
+          JSON.stringify({
+            timestamp: new Date().toISOString(),
+            event: 'worker_stale_recovery_error',
+            workerId: deps.config.workerId,
+            errorMessage: msg,
+          }),
         );
+      } finally {
+        activeRecoveryPromise = null;
       }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error(`[worker] stale recovery error: ${msg}`);
-    } finally {
-      recovering = false;
-    }
+    })();
+    return activeRecoveryPromise;
   };
 
   void recoverStale().then(() => poll());
@@ -99,11 +128,28 @@ export function startWorker(customDeps?: WorkerDependencies): () => void {
     void recoverStale();
   }, deps.config.staleCheckIntervalMs);
 
-  const stop = (): void => {
+  const stop = async (shutdownTimeoutMs = 10_000): Promise<void> => {
     stopped = true;
     clearInterval(pollTimer);
     clearInterval(staleTimer);
-    console.info('[worker] stopped');
+
+    const inflight = Promise.allSettled([
+      activePollPromise ?? Promise.resolve(),
+      activeRecoveryPromise ?? Promise.resolve(),
+    ]);
+
+    await Promise.race([
+      inflight,
+      new Promise<void>((resolve) => setTimeout(resolve, shutdownTimeoutMs)),
+    ]);
+
+    console.info(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        event: 'worker_stopped',
+        workerId: deps.config.workerId,
+      }),
+    );
   };
 
   return stop;
@@ -114,12 +160,24 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   const stop = startWorker();
+  let shuttingDown = false;
   const handleSignal = (signal: string): void => {
-    console.info(`[worker] received ${signal}, shutting down`);
-    stop();
-    void closeDbPool().finally(() => {
-      process.exit(0);
-    });
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    console.info(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        event: 'worker_shutdown_signal',
+        signal,
+      }),
+    );
+    void stop()
+      .then(() => closeDbPool())
+      .finally(() => {
+        process.exit(0);
+      });
   };
 
   process.on('SIGINT', () => handleSignal('SIGINT'));

@@ -7,18 +7,25 @@ import {
   sendMessageRequestSchema,
   updateConversationSelectionRequestSchema,
 } from '@virallens/shared';
-import { Router, type RequestHandler, type Response } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { ChatProviderError, ConversationNotFoundError, type ChatService } from '../chat/index.js';
 import { requireAuth } from '../middleware/auth.js';
+import { logOperationalEvent } from '../middleware/security.js';
 import { RetrievalError } from '../retrieval/index.js';
 
 export interface ConversationsRouterDependencies {
   chatService: ChatService;
   originCheckMiddleware: RequestHandler;
   csrfMiddleware: RequestHandler;
+  chatRateLimitMiddleware?: RequestHandler;
 }
 
-function handleChatRouteError(error: unknown, res: Response): void {
+function handleChatRouteError(
+  error: unknown,
+  req: Request,
+  res: Response,
+  conversationId?: string,
+): void {
   if (error instanceof ConversationNotFoundError || error instanceof RetrievalError) {
     res.status(error.statusCode).json(
       createApiErrorResponse({
@@ -30,6 +37,16 @@ function handleChatRouteError(error: unknown, res: Response): void {
   }
 
   if (error instanceof ChatProviderError) {
+    logOperationalEvent({
+      event: 'chat_provider_error',
+      level: error.statusCode >= 500 ? 'error' : 'warn',
+      ...(req.requestId ? { requestId: req.requestId } : {}),
+      ...(req.auth?.userId ? { userId: req.auth.userId } : {}),
+      ...(conversationId ? { conversationId } : {}),
+      errorCode: error.code,
+      errorMessage: error.message,
+    });
+
     if (error.retryAfterMs !== undefined) {
       res.setHeader('Retry-After', String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))));
     }
@@ -53,29 +70,38 @@ export function createConversationsRouter({
   chatService,
   originCheckMiddleware,
   csrfMiddleware,
+  chatRateLimitMiddleware,
 }: ConversationsRouterDependencies): Router {
   const router = Router();
+  const rateLimitChat: RequestHandler = chatRateLimitMiddleware ?? ((_req, _res, next) => next());
 
-  router.post('/', requireAuth, originCheckMiddleware, csrfMiddleware, async (req, res) => {
-    const parsedBody = createConversationRequestSchema.safeParse(req.body ?? {});
-    if (!parsedBody.success) {
-      res.status(400).json(createValidationErrorResponse(parsedBody.error));
-      return;
-    }
+  router.post(
+    '/',
+    requireAuth,
+    originCheckMiddleware,
+    csrfMiddleware,
+    rateLimitChat,
+    async (req, res) => {
+      const parsedBody = createConversationRequestSchema.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        res.status(400).json(createValidationErrorResponse(parsedBody.error));
+        return;
+      }
 
-    try {
-      const conversation = await chatService.createConversation({
-        userId: req.auth!.userId,
-        title: parsedBody.data.title ?? null,
-        documentId: parsedBody.data.documentId ?? null,
-        versionId: parsedBody.data.versionId ?? null,
-      });
+      try {
+        const conversation = await chatService.createConversation({
+          userId: req.auth!.userId,
+          title: parsedBody.data.title ?? null,
+          documentId: parsedBody.data.documentId ?? null,
+          versionId: parsedBody.data.versionId ?? null,
+        });
 
-      res.status(201).json(conversation);
-    } catch (error) {
-      handleChatRouteError(error, res);
-    }
-  });
+        res.status(201).json(conversation);
+      } catch (error) {
+        handleChatRouteError(error, req, res);
+      }
+    },
+  );
 
   router.get('/', requireAuth, async (req, res) => {
     const parsedQuery = listConversationsQuerySchema.safeParse(req.query);
@@ -146,7 +172,7 @@ export function createConversationsRouter({
 
         res.status(200).json(updated);
       } catch (error) {
-        handleChatRouteError(error, res);
+        handleChatRouteError(error, req, res, parsedParams.data.conversationId);
       }
     },
   );
@@ -156,6 +182,7 @@ export function createConversationsRouter({
     requireAuth,
     originCheckMiddleware,
     csrfMiddleware,
+    rateLimitChat,
     async (req, res) => {
       const parsedParams = conversationIdParamSchema.safeParse(req.params);
       if (!parsedParams.success) {
@@ -180,7 +207,7 @@ export function createConversationsRouter({
 
         res.status(200).json(response);
       } catch (error) {
-        handleChatRouteError(error, res);
+        handleChatRouteError(error, req, res, parsedParams.data.conversationId);
       }
     },
   );
