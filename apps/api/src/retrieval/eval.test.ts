@@ -77,7 +77,8 @@ const EVAL_CORPUS: EvalCorpusChunk[] = [
       documentVersionId: 'ver-finance-1',
       versionNumber: 1,
       chunkIndex: 1,
-      content: 'Gross logo churn improved to 1.4% monthly following enterprise onboarding automation.',
+      content:
+        'Gross logo churn improved to 1.4% monthly following enterprise onboarding automation.',
       pageStart: 3,
       pageEnd: 3,
       tokenCount: 20,
@@ -93,7 +94,8 @@ const EVAL_CORPUS: EvalCorpusChunk[] = [
       documentVersionId: 'ver-sec-2',
       versionNumber: 2,
       chunkIndex: 0,
-      content: 'All customer PDFs are stored in private S3 buckets with AES-256 encryption at rest.',
+      content:
+        'All customer PDFs are stored in private S3 buckets with AES-256 encryption at rest.',
       pageStart: 4,
       pageEnd: 5,
       tokenCount: 20,
@@ -109,7 +111,8 @@ const EVAL_CORPUS: EvalCorpusChunk[] = [
       documentVersionId: 'ver-sec-2',
       versionNumber: 2,
       chunkIndex: 1,
-      content: 'Severity-1 security incidents trigger paging within 15 minutes and customer notice within 24 hours.',
+      content:
+        'Severity-1 security incidents trigger paging within 15 minutes and customer notice within 24 hours.',
       pageStart: 8,
       pageEnd: 8,
       tokenCount: 20,

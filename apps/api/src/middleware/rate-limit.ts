@@ -21,8 +21,7 @@ export function createRateLimitMiddleware(options: RateLimitOptions) {
   const buckets = new Map<string, RateLimitBucket>();
   const getNow = options.now ?? (() => Date.now());
   const getKey = options.keyGenerator ?? ((req: Request) => req.ip || 'unknown');
-  const limitMessage =
-    options.message ?? 'Too many requests. Please try again later.';
+  const limitMessage = options.message ?? 'Too many requests. Please try again later.';
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = getNow();

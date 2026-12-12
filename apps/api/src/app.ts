@@ -171,8 +171,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const chatRateLimitMiddleware = createRateLimitMiddleware({
     windowMs: options.chatRateLimit?.windowMs ?? authConfig.rateLimitWindowMs,
     maxRequests:
-      options.chatRateLimit?.maxRequests ??
-      Number(process.env.CHAT_RATE_LIMIT_MAX_REQUESTS ?? 60),
+      options.chatRateLimit?.maxRequests ?? Number(process.env.CHAT_RATE_LIMIT_MAX_REQUESTS ?? 60),
     message: 'Too many chat requests. Please try again later.',
     keyGenerator: (req) => req.auth?.userId ?? req.ip ?? 'unknown',
   });

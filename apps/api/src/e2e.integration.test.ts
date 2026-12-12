@@ -221,7 +221,9 @@ describe('Full-stack API + PostgreSQL E2E flows', { skip: !hasDatabase }, () => 
 
   after(async () => {
     if (createdUserIds.length > 0) {
-      await db.delete(documentDeletionJobs).where(inArray(documentDeletionJobs.userId, createdUserIds));
+      await db
+        .delete(documentDeletionJobs)
+        .where(inArray(documentDeletionJobs.userId, createdUserIds));
       await db.delete(users).where(inArray(users.id, createdUserIds));
     }
     await pool.end();
@@ -319,7 +321,10 @@ describe('Full-stack API + PostgreSQL E2E flows', { skip: !hasDatabase }, () => 
       });
       assert.equal(bList.status, 200);
       const bListBody = (await bList.json()) as { items: Array<{ id: string }> };
-      assert.equal(bListBody.items.some((d) => d.id === docId), false);
+      assert.equal(
+        bListBody.items.some((d) => d.id === docId),
+        false,
+      );
 
       const bDoc = await fetch(`${baseUrl}/api/documents/${docId}`, {
         headers: { Cookie: userB.cookieHeader },

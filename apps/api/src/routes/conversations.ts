@@ -73,8 +73,7 @@ export function createConversationsRouter({
   chatRateLimitMiddleware,
 }: ConversationsRouterDependencies): Router {
   const router = Router();
-  const rateLimitChat: RequestHandler =
-    chatRateLimitMiddleware ?? ((_req, _res, next) => next());
+  const rateLimitChat: RequestHandler = chatRateLimitMiddleware ?? ((_req, _res, next) => next());
 
   router.post(
     '/',
@@ -83,25 +82,26 @@ export function createConversationsRouter({
     csrfMiddleware,
     rateLimitChat,
     async (req, res) => {
-    const parsedBody = createConversationRequestSchema.safeParse(req.body ?? {});
-    if (!parsedBody.success) {
-      res.status(400).json(createValidationErrorResponse(parsedBody.error));
-      return;
-    }
+      const parsedBody = createConversationRequestSchema.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        res.status(400).json(createValidationErrorResponse(parsedBody.error));
+        return;
+      }
 
-    try {
-      const conversation = await chatService.createConversation({
-        userId: req.auth!.userId,
-        title: parsedBody.data.title ?? null,
-        documentId: parsedBody.data.documentId ?? null,
-        versionId: parsedBody.data.versionId ?? null,
-      });
+      try {
+        const conversation = await chatService.createConversation({
+          userId: req.auth!.userId,
+          title: parsedBody.data.title ?? null,
+          documentId: parsedBody.data.documentId ?? null,
+          versionId: parsedBody.data.versionId ?? null,
+        });
 
-      res.status(201).json(conversation);
-    } catch (error) {
-      handleChatRouteError(error, req, res);
-    }
-  });
+        res.status(201).json(conversation);
+      } catch (error) {
+        handleChatRouteError(error, req, res);
+      }
+    },
+  );
 
   router.get('/', requireAuth, async (req, res) => {
     const parsedQuery = listConversationsQuerySchema.safeParse(req.query);

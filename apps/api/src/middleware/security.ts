@@ -79,8 +79,7 @@ export function logOperationalEvent(entry: StructuredLogEntry): void {
 export function createRequestLoggingMiddleware() {
   return (req: Request, res: Response, next: NextFunction): void => {
     const incomingId = req.get('x-request-id');
-    const requestId =
-      incomingId && REQUEST_ID_PATTERN.test(incomingId) ? incomingId : randomUUID();
+    const requestId = incomingId && REQUEST_ID_PATTERN.test(incomingId) ? incomingId : randomUUID();
 
     req.requestId = requestId;
     res.setHeader('X-Request-Id', requestId);
