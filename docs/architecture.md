@@ -239,6 +239,7 @@ sequenceDiagram
 - Keep page and table metadata attached to chunks so citations can point to useful locations.
 - Do not mark a version completed until all required chunks and embeddings are persisted.
 - Promote the current version in the same database transaction as the successful completion state update.
+- Duplicate checksum handling: uploading a PDF whose SHA-256 checksum matches an existing document or version is permitted and creates a distinct document or sequential version with its own opaque storage key and processing job (supporting intentional re-uploads and independent deletion).
 
 ## 6. Chat and retrieval flow
 

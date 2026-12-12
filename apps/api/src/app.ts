@@ -1,25 +1,61 @@
 import { getDb } from '@virallens/db';
 import { createApiErrorResponse, createHealthStatus } from '@virallens/shared';
+import { createStorageService, type StorageService } from '@virallens/storage';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { resolveAuthConfig, type AuthConfigOverrides } from './auth/config.js';
 import { PostgresAuthStore, type AuthStore } from './auth/store.js';
+import { resolveDocumentConfig, type DocumentConfigOverrides } from './documents/config.js';
+import { PostgresDocumentStore, type DocumentStore } from './documents/store.js';
 import { createAuthenticateMiddleware } from './middleware/auth.js';
 import { createCsrfMiddleware, createOriginCheckMiddleware } from './middleware/csrf.js';
 import { createRateLimitMiddleware } from './middleware/rate-limit.js';
 import { createAuthRouter } from './routes/auth.js';
+import { createDocumentsRouter } from './routes/documents.js';
+import { createVersionsRouter } from './routes/versions.js';
 
 export interface CreateAppOptions {
   authStore?: AuthStore;
   authConfig?: AuthConfigOverrides;
+  documentStore?: DocumentStore;
+  storageService?: StorageService;
+  documentConfig?: DocumentConfigOverrides;
+}
+
+function createLazyStorageService(): StorageService {
+  let cached: StorageService | null = null;
+  const resolve = (): StorageService => {
+    if (!cached) {
+      cached = createStorageService();
+    }
+    return cached;
+  };
+
+  return {
+    upload: (input) => resolve().upload(input),
+    download: (key) => resolve().download(key),
+    delete: (key) => resolve().delete(key),
+    exists: (key) => resolve().exists(key),
+    getSignedDownloadUrl: (key, options) => {
+      const svc = resolve();
+      if (!svc.getSignedDownloadUrl) {
+        throw new Error('Signed download URLs are not supported by the configured storage service');
+      }
+      return svc.getSignedDownloadUrl(key, options);
+    },
+    checkHealth: () => resolve().checkHealth(),
+  };
 }
 
 /**
- * Creates the Express application with health, authentication, security middleware, and error handling.
+ * Creates the Express application with health, authentication, document/version routes, security middleware, and error handling.
  */
 export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
   const authConfig = resolveAuthConfig(options.authConfig);
+  const documentConfig = resolveDocumentConfig(options.documentConfig);
   const authStore = options.authStore ?? new PostgresAuthStore(() => getDb());
+  const documentStore = options.documentStore ?? new PostgresDocumentStore(() => getDb());
+  const storageService = options.storageService ?? createLazyStorageService();
   const allowedOriginSet = new Set(authConfig.allowedOrigins);
 
   app.disable('x-powered-by');
@@ -64,6 +100,24 @@ export function createApp(options: CreateAppOptions = {}): Express {
       rateLimitMiddleware,
       originCheckMiddleware,
       csrfMiddleware,
+    }),
+  );
+
+  app.use(
+    '/api/documents',
+    createDocumentsRouter({
+      documentStore,
+      storageService,
+      config: documentConfig,
+      originCheckMiddleware,
+      csrfMiddleware,
+    }),
+  );
+
+  app.use(
+    '/api/versions',
+    createVersionsRouter({
+      documentStore,
     }),
   );
 
