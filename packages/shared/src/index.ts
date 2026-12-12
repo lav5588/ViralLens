@@ -1,19 +1,6 @@
-/**
- * Health check response shared between the API and clients.
- */
-export interface HealthStatus {
-  status: 'ok';
-  service: string;
-  timestamp: string;
-}
-
-/**
- * Creates a standardized health check payload.
- */
-export function createHealthStatus(service: string): HealthStatus {
-  return {
-    status: 'ok',
-    service,
-    timestamp: new Date().toISOString(),
-  };
-}
+export * from './auth.js';
+export * from './chat.js';
+export * from './common.js';
+export * from './documents.js';
+export * from './errors.js';
+export * from './health.js';
