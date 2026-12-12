@@ -17,6 +17,7 @@ import {
   resetDatabase,
   seedDatabase,
   users,
+  withUserContext,
 } from '../src/index.js';
 
 let pool: Pool;
@@ -52,6 +53,7 @@ describe('PostgreSQL + pgvector database foundation', () => {
       '0003_auth_sessions.sql',
       '0004_processing_job_leases.sql',
       '0005_document_deletion_outbox.sql',
+      '0006_enable_row_level_security.sql',
     ]);
 
     const extResult = await pool.query<{ extname: string }>(
@@ -346,6 +348,35 @@ describe('PostgreSQL + pgvector database foundation', () => {
         chunkIndex: 0,
         content: 'Duplicate Chunk 0',
       }),
+    );
+  });
+
+  it('enforces PostgreSQL RLS tenant isolation via withUserContext', async () => {
+    const db = createDb(pool);
+    const [alice, bob] = await db
+      .insert(users)
+      .values([
+        { email: 'rls-alice@example.com', passwordHash: 'hash-a' },
+        { email: 'rls-bob@example.com', passwordHash: 'hash-b' },
+      ])
+      .returning();
+    assert.ok(alice && bob);
+
+    await db.insert(documents).values([
+      { userId: alice.id, title: 'Alice RLS Doc' },
+      { userId: bob.id, title: 'Bob RLS Doc' },
+    ]);
+
+    const aliceVisibleDocs = await withUserContext(db, alice.id, (tx) =>
+      tx.select().from(documents),
+    );
+    assert.equal(aliceVisibleDocs.length, 1);
+    assert.equal(aliceVisibleDocs[0]?.title, 'Alice RLS Doc');
+
+    await assertRejectsPgError(() =>
+      withUserContext(db, alice.id, (tx) =>
+        tx.insert(documents).values({ userId: bob.id, title: 'Spoofed Bob Doc' }),
+      ),
     );
   });
 

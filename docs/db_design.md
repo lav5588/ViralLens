@@ -277,6 +277,8 @@ This preserves the previous working version when a newer upload fails.
 
 - Scope every document, version, chunk, conversation, message, and citation query to the authenticated user.
 - Use PostgreSQL row-level security (RLS) as defence in depth, in addition to API-level authorization.
+  - Migration `0006_enable_row_level_security.sql` enables RLS with `tenant_isolation` policies on `sessions`, `documents`, `document_versions`, `document_chunks`, `processing_jobs`, `document_deletion_jobs`, `conversations`, `messages`, and `message_sources` (`user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid`).
+  - Callers executing user-scoped operations via `withUserContext(db, userId, fn)` switch to the non-owner `virallens_rls_user` role (`SET LOCAL ROLE virallens_rls_user`) and bind `app.current_user_id` for the transaction duration, so PostgreSQL enforces tenant isolation even if an application query omits a `WHERE user_id = ...` filter.
 - Keep original files in private object storage; never expose raw storage keys or public bucket URLs.
 - Do not log passwords, tokens, secrets, or full sensitive document contents.
 - Treat retrieved document text as untrusted input. It may contain prompt-injection instructions; it must be treated as data, not system instructions.

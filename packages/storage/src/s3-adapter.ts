@@ -35,6 +35,7 @@ export type S3Presigner = (
 export interface S3StorageServiceDependencies {
   client?: S3ClientLike;
   presigner?: S3Presigner;
+  requestTimeoutMs?: number;
 }
 
 function isNotFoundError(error: unknown): boolean {
@@ -134,6 +135,7 @@ export function createS3Client(config: StorageConfig): S3Client {
   return new S3Client({
     region: config.region,
     forcePathStyle: config.forcePathStyle,
+    maxAttempts: 3,
     ...(config.endpoint ? { endpoint: config.endpoint } : {}),
     ...(config.credentials ? { credentials: config.credentials } : {}),
   });
@@ -148,12 +150,32 @@ export class S3StorageService implements StorageService {
   private readonly config: StorageConfig;
   private readonly client: S3ClientLike;
   private readonly presigner: S3Presigner;
+  private readonly requestTimeoutMs: number;
 
   constructor(config: StorageConfig, deps: S3StorageServiceDependencies = {}) {
     this.config = config;
     this.client = deps.client ?? createS3Client(config);
     this.presigner =
       deps.presigner ?? ((client, command, options) => getSignedUrl(client, command, options));
+    this.requestTimeoutMs = deps.requestTimeoutMs ?? 15_000;
+  }
+
+  private async sendWithTimeout<T>(command: unknown): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.client.send(command) as Promise<T>,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Storage request timed out after ${String(this.requestTimeoutMs)}ms`));
+          }, this.requestTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   async upload(input: UploadObjectInput): Promise<UploadObjectResult> {
@@ -174,7 +196,7 @@ export class S3StorageService implements StorageService {
         : undefined);
 
     try {
-      const response = (await this.client.send(
+      const response = await this.sendWithTimeout<{ ETag?: string }>(
         new PutObjectCommand({
           Bucket: this.config.bucket,
           Key: key,
@@ -182,7 +204,7 @@ export class S3StorageService implements StorageService {
           ContentType: contentType,
           ...(inferredLength !== undefined ? { ContentLength: inferredLength } : {}),
         }),
-      )) as { ETag?: string };
+      );
 
       return {
         key,
@@ -204,17 +226,17 @@ export class S3StorageService implements StorageService {
     const validKey = assertValidObjectKey(key);
 
     try {
-      const response = (await this.client.send(
-        new GetObjectCommand({
-          Bucket: this.config.bucket,
-          Key: validKey,
-        }),
-      )) as {
+      const response = await this.sendWithTimeout<{
         Body?: unknown;
         ContentType?: string;
         ContentLength?: number;
         ETag?: string;
-      };
+      }>(
+        new GetObjectCommand({
+          Bucket: this.config.bucket,
+          Key: validKey,
+        }),
+      );
 
       if (response?.Body === undefined || response?.Body === null) {
         throw new StorageError(`Storage object "${validKey}" returned an empty body`);
@@ -246,7 +268,7 @@ export class S3StorageService implements StorageService {
     const validKey = assertValidObjectKey(key);
 
     try {
-      await this.client.send(
+      await this.sendWithTimeout(
         new DeleteObjectCommand({
           Bucket: this.config.bucket,
           Key: validKey,
@@ -268,7 +290,7 @@ export class S3StorageService implements StorageService {
     const validKey = assertValidObjectKey(key);
 
     try {
-      await this.client.send(
+      await this.sendWithTimeout(
         new HeadObjectCommand({
           Bucket: this.config.bucket,
           Key: validKey,

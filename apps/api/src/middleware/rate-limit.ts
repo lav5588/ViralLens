@@ -4,6 +4,7 @@ import type { NextFunction, Request, Response } from 'express';
 export interface RateLimitOptions {
   windowMs: number;
   maxRequests: number;
+  message?: string;
   keyGenerator?: (req: Request) => string;
   now?: () => number;
 }
@@ -20,9 +21,18 @@ export function createRateLimitMiddleware(options: RateLimitOptions) {
   const buckets = new Map<string, RateLimitBucket>();
   const getNow = options.now ?? (() => Date.now());
   const getKey = options.keyGenerator ?? ((req: Request) => req.ip || 'unknown');
+  const limitMessage =
+    options.message ?? 'Too many requests. Please try again later.';
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = getNow();
+    if (buckets.size > 10_000) {
+      for (const [bucketKey, bucket] of buckets.entries()) {
+        if (bucket.resetAt <= now) {
+          buckets.delete(bucketKey);
+        }
+      }
+    }
     const key = getKey(req);
     const existing = buckets.get(key);
 
@@ -41,7 +51,7 @@ export function createRateLimitMiddleware(options: RateLimitOptions) {
       res.status(429).json(
         createApiErrorResponse({
           code: 'RATE_LIMITED',
-          message: 'Too many authentication attempts. Please try again later.',
+          message: limitMessage,
         }),
       );
       return;

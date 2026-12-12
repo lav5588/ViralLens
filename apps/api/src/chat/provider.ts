@@ -30,7 +30,10 @@ export interface OpenAIProviderBaseOptions {
   apiKey: string | null;
   baseUrl?: string;
   requestTimeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
   fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface OpenAIQueryEmbeddingProviderOptions extends OpenAIProviderBaseOptions {
@@ -64,7 +67,11 @@ function isTimeoutError(error: unknown): boolean {
   return error.name === 'TimeoutError' || error.name === 'AbortError';
 }
 
-async function postOpenAIJson<TPayload>(options: {
+async function defaultSleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function postOpenAIJsonOnce<TPayload>(options: {
   url: string;
   apiKey: string | null;
   body: Record<string, unknown>;
@@ -137,6 +144,39 @@ async function postOpenAIJson<TPayload>(options: {
   }
 }
 
+async function postOpenAIJson<TPayload>(options: {
+  url: string;
+  apiKey: string | null;
+  body: Record<string, unknown>;
+  timeoutMs: number;
+  maxRetries: number;
+  retryBaseDelayMs: number;
+  fetchImpl: typeof fetch;
+  sleep: (ms: number) => Promise<void>;
+  operationLabel: string;
+}): Promise<TPayload> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await postOpenAIJsonOnce<TPayload>(options);
+    } catch (error) {
+      const canRetry =
+        error instanceof ChatProviderError &&
+        error.retryable &&
+        error.reason !== 'rate_limit' &&
+        attempt < options.maxRetries;
+
+      if (!canRetry) {
+        throw error;
+      }
+
+      const delayMs = options.retryBaseDelayMs * 2 ** attempt;
+      attempt += 1;
+      await options.sleep(delayMs);
+    }
+  }
+}
+
 /**
  * OpenAI-compatible query embedding provider matching the worker's embedding model & dimensions.
  */
@@ -146,7 +186,10 @@ export class OpenAIQueryEmbeddingProvider implements QueryEmbeddingProvider {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
   private readonly requestTimeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly retryBaseDelayMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: OpenAIQueryEmbeddingProviderOptions) {
     this.apiKey = options.apiKey;
@@ -154,7 +197,10 @@ export class OpenAIQueryEmbeddingProvider implements QueryEmbeddingProvider {
     this.model = options.model ?? 'text-embedding-3-small';
     this.dimensions = options.dimensions ?? 1536;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
+    this.maxRetries = options.maxRetries ?? 2;
+    this.retryBaseDelayMs = options.retryBaseDelayMs ?? 250;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sleep = options.sleep ?? defaultSleep;
   }
 
   async embedQuery(text: string): Promise<number[]> {
@@ -169,7 +215,10 @@ export class OpenAIQueryEmbeddingProvider implements QueryEmbeddingProvider {
         dimensions: this.dimensions,
       },
       timeoutMs: this.requestTimeoutMs,
+      maxRetries: this.maxRetries,
+      retryBaseDelayMs: this.retryBaseDelayMs,
       fetchImpl: this.fetchImpl,
+      sleep: this.sleep,
       operationLabel: 'Query embedding request',
     });
 
@@ -198,14 +247,20 @@ export class OpenAIChatModelProvider implements ChatModelProvider {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
   private readonly requestTimeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly retryBaseDelayMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: OpenAIChatModelProviderOptions) {
     this.apiKey = options.apiKey;
     this.baseUrl = (options.baseUrl ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
     this.model = options.model ?? 'gpt-4o-mini';
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
+    this.maxRetries = options.maxRetries ?? 2;
+    this.retryBaseDelayMs = options.retryBaseDelayMs ?? 250;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sleep = options.sleep ?? defaultSleep;
   }
 
   async complete(input: ChatCompletionInput): Promise<ChatCompletionResult> {
@@ -230,7 +285,10 @@ export class OpenAIChatModelProvider implements ChatModelProvider {
         messages,
       },
       timeoutMs: this.requestTimeoutMs,
+      maxRetries: this.maxRetries,
+      retryBaseDelayMs: this.retryBaseDelayMs,
       fetchImpl: this.fetchImpl,
+      sleep: this.sleep,
       operationLabel: 'Chat completion request',
     });
 
