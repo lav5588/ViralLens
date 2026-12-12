@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+out/
+.next/
+coverage/
+package-lock.json
+docs/
+tasks/
+ai/
+.github/
+*.pdf
+**/next-env.d.ts
+**/AGENTS.md
