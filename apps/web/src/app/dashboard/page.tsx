@@ -70,8 +70,17 @@ function DashboardContent() {
               </CardTitle>
               <CardDescription>Evidence-backed Q&amp;A</CardDescription>
             </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              Ask questions scoped to latest or exact document versions with verifiable citations.
+            <CardContent className="flex flex-col gap-3 text-xs text-muted-foreground">
+              <p>
+                Ask questions scoped to latest or exact document versions with verifiable citations.
+              </p>
+              <Link
+                href="/chat"
+                className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'w-fit')}
+              >
+                <span>Open grounded chat</span>
+                <ArrowRight aria-hidden="true" />
+              </Link>
             </CardContent>
           </Card>
         </section>

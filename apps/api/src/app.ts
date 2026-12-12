@@ -177,6 +177,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
     '/api/versions',
     createVersionsRouter({
       documentStore,
+      storageService,
     }),
   );
 

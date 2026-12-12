@@ -57,6 +57,17 @@ export function WorkspaceHeader() {
             >
               Documents
             </Link>
+            <Link
+              href="/chat"
+              className={cn(
+                'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                pathname?.startsWith('/chat')
+                  ? 'bg-secondary text-secondary-foreground'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              Chat
+            </Link>
           </nav>
         </div>
 
