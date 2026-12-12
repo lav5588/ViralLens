@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  documentChunks,
   documents,
   documentVersions,
   processingJobs,
@@ -14,9 +15,11 @@ import type {
   ListDocumentsResponse,
   ListDocumentVersionsResponse,
   ProcessingJob,
+  SourceChunk,
+  VersionSourceResponse,
   VersionStatusResponse,
 } from '@virallens/shared';
-import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
 
 export class DocumentNotFoundError extends Error {
   constructor(message = 'Document not found') {
@@ -67,6 +70,14 @@ export interface DocumentStore {
     userId: string;
     versionId: string;
   }): Promise<VersionStatusResponse | null>;
+  getVersionSource(input: {
+    userId: string;
+    versionId: string;
+  }): Promise<VersionSourceResponse | null>;
+  getVersionFileMeta(input: {
+    userId: string;
+    versionId: string;
+  }): Promise<{ storageKey: string; mimeType: string; originalFilename: string } | null>;
 }
 
 function toDocumentVersion(row: typeof documentVersions.$inferSelect): DocumentVersion {
@@ -482,6 +493,80 @@ export class PostgresDocumentStore implements DocumentStore {
       job: jobRow ? toProcessingJob(jobRow) : null,
     };
   }
+
+  async getVersionSource(input: {
+    userId: string;
+    versionId: string;
+  }): Promise<VersionSourceResponse | null> {
+    const [versionRow] = await this.db
+      .select({
+        versionId: documentVersions.id,
+        documentId: documentVersions.documentId,
+        documentTitle: documents.title,
+        versionNumber: documentVersions.versionNumber,
+        originalFilename: documentVersions.originalFilename,
+        pageCount: documentVersions.pageCount,
+      })
+      .from(documentVersions)
+      .innerJoin(
+        documents,
+        and(eq(documents.id, documentVersions.documentId), eq(documents.userId, input.userId)),
+      )
+      .where(
+        and(eq(documentVersions.id, input.versionId), eq(documentVersions.userId, input.userId)),
+      )
+      .limit(1);
+
+    if (!versionRow) {
+      return null;
+    }
+
+    const chunkRows = await this.db
+      .select({
+        id: documentChunks.id,
+        chunkIndex: documentChunks.chunkIndex,
+        content: documentChunks.content,
+        pageStart: documentChunks.pageStart,
+        pageEnd: documentChunks.pageEnd,
+      })
+      .from(documentChunks)
+      .where(
+        and(
+          eq(documentChunks.documentVersionId, versionRow.versionId),
+          eq(documentChunks.userId, input.userId),
+        ),
+      )
+      .orderBy(asc(documentChunks.chunkIndex));
+
+    return {
+      versionId: versionRow.versionId,
+      documentId: versionRow.documentId,
+      documentTitle: versionRow.documentTitle,
+      versionNumber: versionRow.versionNumber,
+      originalFilename: versionRow.originalFilename,
+      pageCount: versionRow.pageCount,
+      chunks: chunkRows,
+    };
+  }
+
+  async getVersionFileMeta(input: {
+    userId: string;
+    versionId: string;
+  }): Promise<{ storageKey: string; mimeType: string; originalFilename: string } | null> {
+    const [versionRow] = await this.db
+      .select({
+        storageKey: documentVersions.storageKey,
+        mimeType: documentVersions.mimeType,
+        originalFilename: documentVersions.originalFilename,
+      })
+      .from(documentVersions)
+      .where(
+        and(eq(documentVersions.id, input.versionId), eq(documentVersions.userId, input.userId)),
+      )
+      .limit(1);
+
+    return versionRow ?? null;
+  }
 }
 
 interface StoredDocumentRecord {
@@ -529,7 +614,15 @@ export class InMemoryDocumentStore implements DocumentStore {
   private readonly docs = new Map<string, StoredDocumentRecord>();
   private readonly versions = new Map<string, StoredVersionRecord>();
   private readonly jobs = new Map<string, StoredJobRecord>();
+  private readonly chunksByVersionId = new Map<string, SourceChunk[]>();
   private readonly docLocks = new Map<string, Promise<void>>();
+
+  seedVersionChunks(versionId: string, chunks: SourceChunk[]): void {
+    this.chunksByVersionId.set(
+      versionId,
+      [...chunks].sort((a, b) => a.chunkIndex - b.chunkIndex),
+    );
+  }
 
   private async withDocumentLock<T>(documentId: string, fn: () => Promise<T> | T): Promise<T> {
     const previous = this.docLocks.get(documentId) ?? Promise.resolve();
@@ -795,6 +888,47 @@ export class InMemoryDocumentStore implements DocumentStore {
       errorMessage: version.errorMessage,
       processedAt: version.processedAt ? version.processedAt.toISOString() : null,
       job: latestJob ? toProcessingJob(latestJob) : null,
+    };
+  }
+
+  async getVersionSource(input: {
+    userId: string;
+    versionId: string;
+  }): Promise<VersionSourceResponse | null> {
+    const version = this.versions.get(input.versionId);
+    if (!version || version.userId !== input.userId) {
+      return null;
+    }
+
+    const doc = this.docs.get(version.documentId);
+    if (!doc || doc.userId !== input.userId) {
+      return null;
+    }
+
+    return {
+      versionId: version.id,
+      documentId: version.documentId,
+      documentTitle: doc.title,
+      versionNumber: version.versionNumber,
+      originalFilename: version.originalFilename,
+      pageCount: version.pageCount,
+      chunks: this.chunksByVersionId.get(version.id) ?? [],
+    };
+  }
+
+  async getVersionFileMeta(input: {
+    userId: string;
+    versionId: string;
+  }): Promise<{ storageKey: string; mimeType: string; originalFilename: string } | null> {
+    const version = this.versions.get(input.versionId);
+    if (!version || version.userId !== input.userId) {
+      return null;
+    }
+
+    return {
+      storageKey: version.storageKey,
+      mimeType: version.mimeType,
+      originalFilename: version.originalFilename,
     };
   }
 }

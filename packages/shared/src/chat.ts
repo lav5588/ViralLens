@@ -186,3 +186,23 @@ export const sendMessageResponseSchema = z.object({
   insufficientEvidence: z.boolean(),
 });
 export type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
+
+export const sourceChunkSchema = z.object({
+  id: uuidSchema,
+  chunkIndex: z.number().int().nonnegative(),
+  content: z.string(),
+  pageStart: z.number().int().positive().nullable(),
+  pageEnd: z.number().int().positive().nullable(),
+});
+export type SourceChunk = z.infer<typeof sourceChunkSchema>;
+
+export const versionSourceResponseSchema = z.object({
+  versionId: uuidSchema,
+  documentId: uuidSchema,
+  documentTitle: z.string(),
+  versionNumber: z.number().int().positive(),
+  originalFilename: z.string(),
+  pageCount: z.number().int().positive().nullable(),
+  chunks: z.array(sourceChunkSchema),
+});
+export type VersionSourceResponse = z.infer<typeof versionSourceResponseSchema>;
