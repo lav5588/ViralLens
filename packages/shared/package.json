@@ -20,5 +20,8 @@
   },
   "devDependencies": {
     "tsx": "^4.19.3"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
   }
 }
