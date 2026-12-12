@@ -142,3 +142,10 @@ export type ListDocumentsResponse = z.infer<typeof listDocumentsResponseSchema>;
 export const listDocumentVersionsResponseSchema =
   createPaginatedResponseSchema(documentVersionSchema);
 export type ListDocumentVersionsResponse = z.infer<typeof listDocumentVersionsResponseSchema>;
+
+export const documentUploadResponseSchema = z.object({
+  document: documentSummarySchema,
+  version: documentVersionSchema,
+  job: processingJobSchema,
+});
+export type DocumentUploadResponse = z.infer<typeof documentUploadResponseSchema>;
