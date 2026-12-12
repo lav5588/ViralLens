@@ -4,12 +4,29 @@ import { createStorageService, type StorageService } from '@virallens/storage';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { resolveAuthConfig, type AuthConfigOverrides } from './auth/config.js';
 import { PostgresAuthStore, type AuthStore } from './auth/store.js';
+import {
+  ChatService,
+  OpenAIChatModelProvider,
+  OpenAIQueryEmbeddingProvider,
+  PostgresConversationStore,
+  resolveChatConfig,
+  type ChatConfigOverrides,
+  type ChatModelProvider,
+  type ConversationStore,
+  type QueryEmbeddingProvider,
+} from './chat/index.js';
 import { resolveDocumentConfig, type DocumentConfigOverrides } from './documents/config.js';
 import { PostgresDocumentStore, type DocumentStore } from './documents/store.js';
 import { createAuthenticateMiddleware } from './middleware/auth.js';
 import { createCsrfMiddleware, createOriginCheckMiddleware } from './middleware/csrf.js';
 import { createRateLimitMiddleware } from './middleware/rate-limit.js';
+import {
+  PostgresRetrievalService,
+  type RetrievalScopeLookup,
+  type RetrievalService,
+} from './retrieval/index.js';
 import { createAuthRouter } from './routes/auth.js';
+import { createConversationsRouter } from './routes/conversations.js';
 import { createDocumentsRouter } from './routes/documents.js';
 import { createVersionsRouter } from './routes/versions.js';
 
@@ -19,6 +36,12 @@ export interface CreateAppOptions {
   documentStore?: DocumentStore;
   storageService?: StorageService;
   documentConfig?: DocumentConfigOverrides;
+  conversationStore?: ConversationStore;
+  retrievalService?: RetrievalService;
+  queryEmbeddingProvider?: QueryEmbeddingProvider;
+  chatModelProvider?: ChatModelProvider;
+  chatScopeLookup?: RetrievalScopeLookup;
+  chatConfig?: ChatConfigOverrides;
 }
 
 function createLazyStorageService(): StorageService {
@@ -53,9 +76,45 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
   const authConfig = resolveAuthConfig(options.authConfig);
   const documentConfig = resolveDocumentConfig(options.documentConfig);
+  const chatConfig = resolveChatConfig(options.chatConfig);
   const authStore = options.authStore ?? new PostgresAuthStore(() => getDb());
   const documentStore = options.documentStore ?? new PostgresDocumentStore(() => getDb());
   const storageService = options.storageService ?? createLazyStorageService();
+  const conversationStore =
+    options.conversationStore ??
+    new PostgresConversationStore(() => getDb(), chatConfig.citationExcerptLength);
+  const retrievalService =
+    options.retrievalService ??
+    new PostgresRetrievalService(() => getDb(), {
+      embeddingDimensions: chatConfig.embeddingDimensions,
+    });
+  const queryEmbeddingProvider =
+    options.queryEmbeddingProvider ??
+    new OpenAIQueryEmbeddingProvider({
+      apiKey: chatConfig.apiKey,
+      baseUrl: chatConfig.baseUrl,
+      model: chatConfig.embeddingModel,
+      dimensions: chatConfig.embeddingDimensions,
+      requestTimeoutMs: chatConfig.requestTimeoutMs,
+    });
+  const chatModelProvider =
+    options.chatModelProvider ??
+    new OpenAIChatModelProvider({
+      apiKey: chatConfig.apiKey,
+      baseUrl: chatConfig.baseUrl,
+      model: chatConfig.chatModel,
+      requestTimeoutMs: chatConfig.requestTimeoutMs,
+    });
+  const chatService = new ChatService({
+    conversationStore,
+    retrievalService,
+    queryEmbeddingProvider,
+    chatModelProvider,
+    ...(options.chatScopeLookup
+      ? { scopeLookup: options.chatScopeLookup }
+      : { getDb: () => getDb() }),
+    config: chatConfig,
+  });
   const allowedOriginSet = new Set(authConfig.allowedOrigins);
 
   app.disable('x-powered-by');
@@ -118,6 +177,15 @@ export function createApp(options: CreateAppOptions = {}): Express {
     '/api/versions',
     createVersionsRouter({
       documentStore,
+    }),
+  );
+
+  app.use(
+    '/api/conversations',
+    createConversationsRouter({
+      chatService,
+      originCheckMiddleware,
+      csrfMiddleware,
     }),
   );
 
