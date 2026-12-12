@@ -50,6 +50,7 @@ describe('PostgreSQL + pgvector database foundation', () => {
       '0001_enable_pgvector.sql',
       '0002_initial_schema.sql',
       '0003_auth_sessions.sql',
+      '0004_processing_job_leases.sql',
     ]);
 
     const extResult = await pool.query<{ extname: string }>(

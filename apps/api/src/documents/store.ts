@@ -86,7 +86,19 @@ function toDocumentVersion(row: typeof documentVersions.$inferSelect): DocumentV
   };
 }
 
-function toProcessingJob(row: typeof processingJobs.$inferSelect): ProcessingJob {
+function toProcessingJob(
+  row: Pick<
+    typeof processingJobs.$inferSelect,
+    | 'id'
+    | 'documentVersionId'
+    | 'status'
+    | 'attempts'
+    | 'errorMessage'
+    | 'startedAt'
+    | 'completedAt'
+    | 'createdAt'
+  >,
+): ProcessingJob {
   return {
     id: row.id,
     documentVersionId: row.documentVersionId,
