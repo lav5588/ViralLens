@@ -87,10 +87,29 @@ jobs:
           DATABASE_URL: postgresql://virallens:virallens_test_password@localhost:5432/virallens_test
         run: npm run db:migrate:test
 
+      - name: Start local S3-compatible storage
+        run: |
+          docker run -d --name virallens-s3 -p 8333:8333 \
+            -e AWS_ACCESS_KEY_ID=virallens-local-access-key \
+            -e AWS_SECRET_ACCESS_KEY=virallens-local-secret-key \
+            chrislusf/seaweedfs:latest server -dir=/data -s3 -s3.port=8333
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:8333; then
+              break
+            fi
+            sleep 1
+          done
+
       - name: Run integration tests
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://virallens:virallens_test_password@localhost:5432/virallens_test
+          S3_ENDPOINT: http://127.0.0.1:8333
+          S3_REGION: us-east-1
+          S3_BUCKET: virallens-local
+          S3_ACCESS_KEY: virallens-local-access-key
+          S3_SECRET_KEY: virallens-local-secret-key
+          S3_FORCE_PATH_STYLE: 'true'
         run: npm run test:integration
 
   build:
