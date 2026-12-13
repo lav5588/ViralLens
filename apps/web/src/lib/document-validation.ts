@@ -1,4 +1,5 @@
 import {
+  ALLOWED_DOCUMENT_EXTENSIONS,
   ALLOWED_DOCUMENT_MIME_TYPES,
   MAX_DOCUMENT_FILE_SIZE_BYTES,
   MAX_DOCUMENT_TITLE_LENGTH,
@@ -25,19 +26,31 @@ export type PdfUploadValidationResult =
 export function deriveTitleFromFilename(filename: string): string {
   const stripped = filename
     .trim()
-    .replace(/\.pdf$/i, '')
+    .replace(/\.(pdf|txt|docx?)$/i, '')
     .trim();
   const base = stripped || 'Untitled document';
   return base.slice(0, MAX_DOCUMENT_TITLE_LENGTH);
 }
 
-export function isAllowedPdfFile(file: Pick<File, 'name' | 'type'>): boolean {
+export function isAllowedDocumentFile(file: Pick<File, 'name' | 'type'>): boolean {
+  const normalizedName = file.name.trim().toLowerCase();
+  const hasAllowedExtension = ALLOWED_DOCUMENT_EXTENSIONS.some((ext) =>
+    normalizedName.endsWith(ext),
+  );
   const normalizedType = file.type.trim().toLowerCase();
   if (normalizedType) {
-    return (ALLOWED_DOCUMENT_MIME_TYPES as readonly string[]).includes(normalizedType);
+    if ((ALLOWED_DOCUMENT_MIME_TYPES as readonly string[]).includes(normalizedType)) {
+      return true;
+    }
+    if (normalizedType === 'application/octet-stream' && hasAllowedExtension) {
+      return true;
+    }
+    return false;
   }
-  return file.name.trim().toLowerCase().endsWith('.pdf');
+  return hasAllowedExtension;
 }
+
+export const isAllowedPdfFile = isAllowedDocumentFile;
 
 export function validatePdfUploadInput(input: {
   file: File | null;
@@ -47,11 +60,11 @@ export function validatePdfUploadInput(input: {
   const errors: PdfUploadValidationErrors = {};
 
   if (!input.file) {
-    errors.file = 'Please select a PDF file to upload.';
-  } else if (!isAllowedPdfFile(input.file)) {
-    errors.file = 'Only PDF files (.pdf) are supported.';
+    errors.file = 'Please select a document file to upload.';
+  } else if (!isAllowedDocumentFile(input.file)) {
+    errors.file = 'Only PDF, TXT, DOC, and DOCX files are supported.';
   } else if (input.file.size <= 0) {
-    errors.file = 'The selected PDF file is empty.';
+    errors.file = 'The selected file is empty.';
   } else if (input.file.size > MAX_DOCUMENT_FILE_SIZE_BYTES) {
     errors.file = `File size must be ${formatFileSize(MAX_DOCUMENT_FILE_SIZE_BYTES)} or smaller.`;
   }

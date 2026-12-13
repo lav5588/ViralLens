@@ -15,9 +15,10 @@ import type {
   ConversationSummary,
   ListConversationsResponse,
   Message,
+  ScopedDocumentInfo,
 } from '@virallens/shared';
-import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
-import type { RetrievedChunk } from '../retrieval/index.js';
+import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import type { RetrievedChunk, ValidatedRetrievalScope } from '../retrieval/index.js';
 import { ConversationNotFoundError } from './errors.js';
 import { buildCitationExcerpt } from './prompt.js';
 
@@ -35,12 +36,19 @@ export interface UpdateConversationSelectionInput {
   selectedVersionId: string | null;
 }
 
+export interface UpdateConversationTitleInput {
+  userId: string;
+  conversationId: string;
+  title: string;
+}
+
 export interface AppendMessageExchangeInput {
   userId: string;
   conversationId: string;
   userContent: string;
   assistantContent: string;
   citedChunks: RetrievedChunk[];
+  scopedDocuments?: ScopedDocumentInfo[] | undefined;
   citationExcerptLength?: number;
 }
 
@@ -64,11 +72,25 @@ export interface ConversationStore {
   updateConversationSelection(
     input: UpdateConversationSelectionInput,
   ): Promise<ConversationSummary | null>;
+  updateConversationTitle(input: UpdateConversationTitleInput): Promise<ConversationSummary | null>;
+  deleteConversation(input: { userId: string; conversationId: string }): Promise<boolean>;
   getConversationMessages(input: {
     userId: string;
     conversationId: string;
   }): Promise<ConversationMessagesResponse | null>;
+  resolveScopedDocumentsInfo?(input: {
+    userId: string;
+    scope: ValidatedRetrievalScope;
+  }): Promise<ScopedDocumentInfo[]>;
   appendMessageExchange(input: AppendMessageExchangeInput): Promise<AppendMessageExchangeResult>;
+}
+
+function deriveConversationTitle(userContent: string): string {
+  const normalized = userContent.replace(/\s+/g, ' ').trim();
+  if (!normalized) {
+    return 'New conversation';
+  }
+  return normalized.length > 60 ? `${normalized.slice(0, 57).trimEnd()}...` : normalized;
 }
 
 function toConversationSummary(row: typeof conversations.$inferSelect): ConversationSummary {
@@ -148,11 +170,12 @@ export class PostgresConversationStore implements ConversationStore {
       .where(eq(conversations.userId, input.userId));
 
     const total = Number(totalRow?.total ?? 0);
+    const latestMessageAt = sql`COALESCE((SELECT MAX(${messages.createdAt}) FROM ${messages} WHERE ${messages.conversationId} = ${conversations.id} AND ${messages.userId} = ${conversations.userId}), ${conversations.createdAt})`;
     const rows = await db
       .select()
       .from(conversations)
       .where(eq(conversations.userId, input.userId))
-      .orderBy(desc(conversations.updatedAt), desc(conversations.createdAt))
+      .orderBy(desc(latestMessageAt), desc(conversations.updatedAt), desc(conversations.createdAt))
       .limit(input.limit)
       .offset(offset);
 
@@ -200,6 +223,36 @@ export class PostgresConversationStore implements ConversationStore {
       .returning();
 
     return updated ? toConversationSummary(updated) : null;
+  }
+
+  async updateConversationTitle(
+    input: UpdateConversationTitleInput,
+  ): Promise<ConversationSummary | null> {
+    const db = this.getDb();
+    const [updated] = await db
+      .update(conversations)
+      .set({
+        title: input.title.trim(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(conversations.id, input.conversationId), eq(conversations.userId, input.userId)),
+      )
+      .returning();
+
+    return updated ? toConversationSummary(updated) : null;
+  }
+
+  async deleteConversation(input: { userId: string; conversationId: string }): Promise<boolean> {
+    const db = this.getDb();
+    const deleted = await db
+      .delete(conversations)
+      .where(
+        and(eq(conversations.id, input.conversationId), eq(conversations.userId, input.userId)),
+      )
+      .returning({ id: conversations.id });
+
+    return deleted.length > 0;
   }
 
   async getConversationMessages(input: {
@@ -308,9 +361,107 @@ export class PostgresConversationStore implements ConversationStore {
         role: row.role,
         content: row.content,
         citations: citationsByMessageId.get(row.id) ?? [],
+        ...(row.scopedDocuments ? { scopedDocuments: row.scopedDocuments } : {}),
         createdAt: row.createdAt.toISOString(),
       })),
     };
+  }
+
+  async resolveScopedDocumentsInfo(input: {
+    userId: string;
+    scope: ValidatedRetrievalScope;
+  }): Promise<ScopedDocumentInfo[]> {
+    const { scope, userId } = input;
+    if (scope.mode === 'ALL_LATEST') {
+      return [];
+    }
+
+    const db = this.getDb();
+    if (scope.mode === 'DOCUMENT_LATEST' || scope.mode === 'DOCUMENT_VERSION') {
+      const [row] = await db
+        .select({
+          documentId: documents.id,
+          documentTitle: documents.title,
+          versionId: documentVersions.id,
+          versionNumber: documentVersions.versionNumber,
+        })
+        .from(documents)
+        .innerJoin(
+          documentVersions,
+          and(
+            eq(documentVersions.id, scope.versionId),
+            eq(documentVersions.documentId, documents.id),
+            eq(documentVersions.userId, userId),
+          ),
+        )
+        .where(
+          and(
+            eq(documents.id, scope.documentId),
+            eq(documents.userId, userId),
+            isNull(documents.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      return row ? [row] : [];
+    }
+
+    if (scope.mode === 'DOCUMENTS_LATEST') {
+      if (scope.documentIds.length === 0) return [];
+      const rows = await db
+        .select({
+          documentId: documents.id,
+          documentTitle: documents.title,
+          versionId: documentVersions.id,
+          versionNumber: documentVersions.versionNumber,
+        })
+        .from(documents)
+        .leftJoin(
+          documentVersions,
+          and(
+            eq(documentVersions.id, documents.currentVersionId),
+            eq(documentVersions.userId, userId),
+          ),
+        )
+        .where(
+          and(
+            eq(documents.userId, userId),
+            isNull(documents.deletedAt),
+            inArray(documents.id, scope.documentIds),
+          ),
+        );
+      return rows.map((row) => ({
+        documentId: row.documentId,
+        documentTitle: row.documentTitle,
+        versionId: row.versionId ?? null,
+        versionNumber: row.versionNumber ?? null,
+      }));
+    }
+
+    // DOCUMENTS_VERSIONS
+    const versionIds = scope.targets.map((t) => t.versionId);
+    if (versionIds.length === 0) return [];
+    const rows = await db
+      .select({
+        documentId: documents.id,
+        documentTitle: documents.title,
+        versionId: documentVersions.id,
+        versionNumber: documentVersions.versionNumber,
+      })
+      .from(documentVersions)
+      .innerJoin(
+        documents,
+        and(
+          eq(documents.id, documentVersions.documentId),
+          eq(documents.userId, userId),
+          isNull(documents.deletedAt),
+        ),
+      )
+      .where(and(eq(documentVersions.userId, userId), inArray(documentVersions.id, versionIds)));
+    const byVersionId = new Map(rows.map((r) => [r.versionId, r]));
+    return scope.targets
+      .map((t) => byVersionId.get(t.versionId))
+      .filter((r): r is NonNullable<typeof r> => Boolean(r));
   }
 
   async appendMessageExchange(
@@ -323,9 +474,13 @@ export class PostgresConversationStore implements ConversationStore {
       const userTimestamp = new Date();
       const assistantTimestamp = new Date(userTimestamp.getTime() + 1);
 
+      const derivedTitle = deriveConversationTitle(input.userContent);
       const [updatedConversation] = await tx
         .update(conversations)
-        .set({ updatedAt: assistantTimestamp })
+        .set({
+          updatedAt: assistantTimestamp,
+          title: sql`COALESCE(NULLIF(BTRIM(${conversations.title}), ''), ${derivedTitle})`,
+        })
         .where(
           and(eq(conversations.id, input.conversationId), eq(conversations.userId, input.userId)),
         )
@@ -342,6 +497,7 @@ export class PostgresConversationStore implements ConversationStore {
           userId: input.userId,
           role: 'USER',
           content: input.userContent,
+          scopedDocuments: input.scopedDocuments ?? null,
           createdAt: userTimestamp,
         })
         .returning();
@@ -389,6 +545,7 @@ export class PostgresConversationStore implements ConversationStore {
           role: userRow.role,
           content: userRow.content,
           citations: [],
+          ...(userRow.scopedDocuments ? { scopedDocuments: userRow.scopedDocuments } : {}),
           createdAt: userRow.createdAt.toISOString(),
         },
         assistantMessage: {
@@ -451,9 +608,18 @@ export class InMemoryConversationStore implements ConversationStore {
     page: number;
     limit: number;
   }): Promise<ListConversationsResponse> {
+    const getLatestActivityMs = (conv: StoredConversation): number => {
+      const msgs = this.messagesMap.get(conv.id);
+      if (msgs && msgs.length > 0) {
+        const lastMsg = msgs[msgs.length - 1]!;
+        return Date.parse(lastMsg.createdAt);
+      }
+      return conv.createdAt.getTime();
+    };
+
     const owned = [...this.conversationsMap.values()]
       .filter((c) => c.userId === input.userId)
-      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+      .sort((a, b) => getLatestActivityMs(b) - getLatestActivityMs(a));
 
     const total = owned.length;
     const start = (input.page - 1) * input.limit;
@@ -515,6 +681,35 @@ export class InMemoryConversationStore implements ConversationStore {
     };
   }
 
+  async updateConversationTitle(
+    input: UpdateConversationTitleInput,
+  ): Promise<ConversationSummary | null> {
+    const conv = this.conversationsMap.get(input.conversationId);
+    if (!conv || conv.userId !== input.userId) {
+      return null;
+    }
+    conv.title = input.title.trim();
+    conv.updatedAt = new Date();
+    return {
+      id: conv.id,
+      title: conv.title,
+      selectedDocumentId: conv.selectedDocumentId,
+      selectedVersionId: conv.selectedVersionId,
+      createdAt: conv.createdAt.toISOString(),
+      updatedAt: conv.updatedAt.toISOString(),
+    };
+  }
+
+  async deleteConversation(input: { userId: string; conversationId: string }): Promise<boolean> {
+    const conv = this.conversationsMap.get(input.conversationId);
+    if (!conv || conv.userId !== input.userId) {
+      return false;
+    }
+    this.conversationsMap.delete(input.conversationId);
+    this.messagesMap.delete(input.conversationId);
+    return true;
+  }
+
   async getConversationMessages(input: {
     userId: string;
     conversationId: string;
@@ -547,6 +742,9 @@ export class InMemoryConversationStore implements ConversationStore {
     const excerptLength = input.citationExcerptLength ?? this.citationExcerptLength;
     const userTime = new Date();
     const assistantTime = new Date(userTime.getTime() + 1);
+    if (!conv.title || conv.title.trim().length === 0) {
+      conv.title = deriveConversationTitle(input.userContent);
+    }
     conv.updatedAt = assistantTime;
 
     const userMessage: Message = {
@@ -555,6 +753,7 @@ export class InMemoryConversationStore implements ConversationStore {
       role: 'USER',
       content: input.userContent,
       citations: [],
+      ...(input.scopedDocuments ? { scopedDocuments: input.scopedDocuments } : {}),
       createdAt: userTime.toISOString(),
     };
 

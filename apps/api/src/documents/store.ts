@@ -5,12 +5,14 @@ import {
   documentDeletionJobs,
   documents,
   documentVersions,
+  messageSources,
   processingJobs,
   withTransaction,
   type Database,
 } from '@virallens/db';
 import type {
   DeleteDocumentResponse,
+  DeleteVersionResponse,
   DeletionJobStatus,
   DocumentDetail,
   DocumentSummary,
@@ -24,7 +26,7 @@ import type {
   VersionStatusResponse,
 } from '@virallens/shared';
 import { sanitizeStorageError, type StorageService } from '@virallens/storage';
-import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, sql } from 'drizzle-orm';
 
 export class DocumentNotFoundError extends Error {
   constructor(message = 'Document not found') {
@@ -63,8 +65,14 @@ export interface DocumentStore {
     userId: string;
     page: number;
     limit: number;
+    search?: string;
   }): Promise<ListDocumentsResponse>;
   getDocumentDetail(input: { userId: string; documentId: string }): Promise<DocumentDetail | null>;
+  updateDocumentTitle(input: {
+    userId: string;
+    documentId: string;
+    title: string;
+  }): Promise<DocumentSummary | null>;
   listDocumentVersions(input: {
     userId: string;
     documentId: string;
@@ -88,6 +96,11 @@ export interface DocumentStore {
     documentId: string;
     storageService: StorageService;
   }): Promise<DeleteDocumentResponse | null>;
+  deleteDocumentVersion(input: {
+    userId: string;
+    versionId: string;
+    storageService?: StorageService;
+  }): Promise<DeleteVersionResponse | null>;
   getDocumentDeletionStatus(input: {
     userId: string;
     documentId: string;
@@ -337,13 +350,22 @@ export class PostgresDocumentStore implements DocumentStore {
     userId: string;
     page: number;
     limit: number;
+    search?: string;
   }): Promise<ListDocumentsResponse> {
     const offset = (input.page - 1) * input.limit;
+    const trimmedSearch = input.search?.trim();
+    const searchPattern = trimmedSearch
+      ? `%${trimmedSearch.replace(/[%_\\]/g, (ch) => `\\${ch}`)}%`
+      : null;
+    const whereClause = searchPattern
+      ? and(
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+          ilike(documents.title, searchPattern),
+        )
+      : and(eq(documents.userId, input.userId), isNull(documents.deletedAt));
 
-    const [countRow] = await this.db
-      .select({ total: count() })
-      .from(documents)
-      .where(and(eq(documents.userId, input.userId), isNull(documents.deletedAt)));
+    const [countRow] = await this.db.select({ total: count() }).from(documents).where(whereClause);
 
     const total = Number(countRow?.total ?? 0);
     const totalPages = total === 0 ? 0 : Math.ceil(total / input.limit);
@@ -351,7 +373,7 @@ export class PostgresDocumentStore implements DocumentStore {
     const docRows = await this.db
       .select()
       .from(documents)
-      .where(and(eq(documents.userId, input.userId), isNull(documents.deletedAt)))
+      .where(whereClause)
       .orderBy(desc(documents.updatedAt), desc(documents.createdAt))
       .limit(input.limit)
       .offset(offset);
@@ -483,6 +505,57 @@ export class PostgresDocumentStore implements DocumentStore {
         total,
         totalPages,
       },
+    };
+  }
+
+  async updateDocumentTitle(input: {
+    userId: string;
+    documentId: string;
+    title: string;
+  }): Promise<DocumentSummary | null> {
+    const [updated] = await this.db
+      .update(documents)
+      .set({
+        title: input.title.trim(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(documents.id, input.documentId),
+          eq(documents.userId, input.userId),
+          isNull(documents.deletedAt),
+        ),
+      )
+      .returning();
+
+    if (!updated) {
+      return null;
+    }
+
+    let currentVersion: DocumentVersion | null = null;
+    if (updated.currentVersionId) {
+      const [verRow] = await this.db
+        .select()
+        .from(documentVersions)
+        .where(
+          and(
+            eq(documentVersions.id, updated.currentVersionId),
+            eq(documentVersions.userId, input.userId),
+          ),
+        )
+        .limit(1);
+      if (verRow) {
+        currentVersion = toDocumentVersion(verRow);
+      }
+    }
+
+    return {
+      id: updated.id,
+      title: updated.title,
+      currentVersionId: updated.currentVersionId,
+      currentVersion,
+      createdAt: updated.createdAt.toISOString(),
+      updatedAt: updated.updatedAt.toISOString(),
     };
   }
 
@@ -644,6 +717,152 @@ export class PostgresDocumentStore implements DocumentStore {
     }
 
     return toDeleteDocumentResponse(job);
+  }
+
+  async deleteDocumentVersion(input: {
+    userId: string;
+    versionId: string;
+    storageService?: StorageService;
+  }): Promise<DeleteVersionResponse | null> {
+    const outcome = await withTransaction(this.db, async (tx) => {
+      const [versionRow] = await tx
+        .select({
+          id: documentVersions.id,
+          documentId: documentVersions.documentId,
+          storageKey: documentVersions.storageKey,
+        })
+        .from(documentVersions)
+        .where(
+          and(eq(documentVersions.id, input.versionId), eq(documentVersions.userId, input.userId)),
+        )
+        .limit(1);
+
+      if (!versionRow) {
+        return null;
+      }
+
+      const lockResult = await tx.execute<{
+        id: string;
+        current_version_id: string | null;
+      }>(sql`
+        SELECT id, current_version_id
+        FROM documents
+        WHERE id = ${versionRow.documentId}::uuid
+          AND user_id = ${input.userId}::uuid
+          AND deleted_at IS NULL
+        FOR UPDATE
+      `);
+      const lockedDoc = lockResult.rows[0];
+      if (!lockedDoc) {
+        return null;
+      }
+
+      let nextCurrentVersionId = lockedDoc.current_version_id;
+      if (lockedDoc.current_version_id === versionRow.id) {
+        const [fallback] = await tx
+          .select({ id: documentVersions.id })
+          .from(documentVersions)
+          .where(
+            and(
+              eq(documentVersions.documentId, versionRow.documentId),
+              eq(documentVersions.userId, input.userId),
+              eq(documentVersions.status, 'COMPLETED'),
+              ne(documentVersions.id, versionRow.id),
+            ),
+          )
+          .orderBy(desc(documentVersions.versionNumber))
+          .limit(1);
+
+        nextCurrentVersionId = fallback?.id ?? null;
+
+        await tx
+          .update(documents)
+          .set({
+            currentVersionId: nextCurrentVersionId,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(documents.id, versionRow.documentId), eq(documents.userId, input.userId)));
+      }
+
+      await tx
+        .update(conversations)
+        .set({ selectedVersionId: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(conversations.selectedVersionId, versionRow.id),
+            eq(conversations.userId, input.userId),
+          ),
+        );
+
+      const chunkRows = await tx
+        .select({ id: documentChunks.id })
+        .from(documentChunks)
+        .where(
+          and(
+            eq(documentChunks.documentVersionId, versionRow.id),
+            eq(documentChunks.userId, input.userId),
+          ),
+        );
+      if (chunkRows.length > 0) {
+        await tx.delete(messageSources).where(
+          and(
+            inArray(
+              messageSources.chunkId,
+              chunkRows.map((c) => c.id),
+            ),
+            eq(messageSources.userId, input.userId),
+          ),
+        );
+      }
+
+      await tx
+        .delete(processingJobs)
+        .where(
+          and(
+            eq(processingJobs.documentVersionId, versionRow.id),
+            eq(processingJobs.userId, input.userId),
+          ),
+        );
+      await tx
+        .delete(documentChunks)
+        .where(
+          and(
+            eq(documentChunks.documentVersionId, versionRow.id),
+            eq(documentChunks.userId, input.userId),
+          ),
+        );
+      await tx
+        .delete(documentVersions)
+        .where(
+          and(eq(documentVersions.id, versionRow.id), eq(documentVersions.userId, input.userId)),
+        );
+
+      return {
+        documentId: versionRow.documentId,
+        versionId: versionRow.id,
+        storageKey: versionRow.storageKey,
+        currentVersionId: nextCurrentVersionId,
+      };
+    });
+
+    if (!outcome) {
+      return null;
+    }
+
+    if (input.storageService) {
+      try {
+        await input.storageService.delete(outcome.storageKey);
+      } catch (err) {
+        console.warn(`[api] failed to delete version storage object: ${sanitizeStorageError(err)}`);
+      }
+    }
+
+    return {
+      documentId: outcome.documentId,
+      versionId: outcome.versionId,
+      deleted: true,
+      currentVersionId: outcome.currentVersionId,
+    };
   }
 
   async deleteDocument(input: {
@@ -1177,9 +1396,19 @@ export class InMemoryDocumentStore implements DocumentStore {
     userId: string;
     page: number;
     limit: number;
+    search?: string;
   }): Promise<ListDocumentsResponse> {
+    const normalizedSearch = input.search?.trim().toLowerCase() ?? '';
     const all = Array.from(this.docs.values())
-      .filter((doc) => doc.userId === input.userId && doc.deletedAt === null)
+      .filter((doc) => {
+        if (doc.userId !== input.userId || doc.deletedAt !== null) {
+          return false;
+        }
+        if (!normalizedSearch) {
+          return true;
+        }
+        return doc.title.toLowerCase().includes(normalizedSearch);
+      })
       .sort(
         (a, b) =>
           b.updatedAt.getTime() - a.updatedAt.getTime() ||
@@ -1272,6 +1501,32 @@ export class InMemoryDocumentStore implements DocumentStore {
     };
   }
 
+  async updateDocumentTitle(input: {
+    userId: string;
+    documentId: string;
+    title: string;
+  }): Promise<DocumentSummary | null> {
+    const doc = this.docs.get(input.documentId);
+    if (!doc || doc.userId !== input.userId || doc.deletedAt !== null) {
+      return null;
+    }
+
+    doc.title = input.title.trim();
+    doc.updatedAt = new Date();
+    const currentVersion = doc.currentVersionId
+      ? (this.versions.get(doc.currentVersionId) ?? null)
+      : null;
+
+    return {
+      id: doc.id,
+      title: doc.title,
+      currentVersionId: doc.currentVersionId,
+      currentVersion: currentVersion ? toDocumentVersion(currentVersion) : null,
+      createdAt: doc.createdAt.toISOString(),
+      updatedAt: doc.updatedAt.toISOString(),
+    };
+  }
+
   async getVersionStatus(input: {
     userId: string;
     versionId: string;
@@ -1347,6 +1602,59 @@ export class InMemoryDocumentStore implements DocumentStore {
       storageKey: version.storageKey,
       mimeType: version.mimeType,
       originalFilename: version.originalFilename,
+    };
+  }
+
+  async deleteDocumentVersion(input: {
+    userId: string;
+    versionId: string;
+    storageService?: StorageService;
+  }): Promise<DeleteVersionResponse | null> {
+    const version = this.versions.get(input.versionId);
+    if (!version || version.userId !== input.userId) {
+      return null;
+    }
+
+    const doc = this.docs.get(version.documentId);
+    if (!doc || doc.userId !== input.userId || doc.deletedAt !== null) {
+      return null;
+    }
+
+    if (doc.currentVersionId === version.id) {
+      const remaining = Array.from(this.versions.values())
+        .filter(
+          (v) =>
+            v.documentId === doc.id &&
+            v.userId === input.userId &&
+            v.id !== version.id &&
+            v.status === 'COMPLETED',
+        )
+        .sort((a, b) => b.versionNumber - a.versionNumber);
+      doc.currentVersionId = remaining[0]?.id ?? null;
+      doc.updatedAt = new Date();
+    }
+
+    this.versions.delete(version.id);
+    this.chunksByVersionId.delete(version.id);
+    for (const [jobId, job] of this.jobs.entries()) {
+      if (job.documentVersionId === version.id) {
+        this.jobs.delete(jobId);
+      }
+    }
+
+    if (input.storageService) {
+      try {
+        await input.storageService.delete(version.storageKey);
+      } catch {
+        // Ignore storage cleanup errors in memory test store
+      }
+    }
+
+    return {
+      documentId: doc.id,
+      versionId: version.id,
+      deleted: true,
+      currentVersionId: doc.currentVersionId,
     };
   }
 

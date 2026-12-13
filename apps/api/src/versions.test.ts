@@ -1,6 +1,8 @@
+import type { StorageService } from '@virallens/storage';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from './app.js';
 import { InMemoryAuthStore } from './auth/store.js';
@@ -13,12 +15,31 @@ function extractCookieHeader(response: Response): string {
   return setCookies.map((c) => c.split(';')[0] ?? '').join('; ');
 }
 
+function extractCsrfToken(cookieHeader: string): string {
+  const match = /(?:^|;\s*)([^=;]*csrf[^=]*)=([^;]+)/i.exec(cookieHeader);
+  return match?.[2] ?? '';
+}
+
 describe('Versions Source API', () => {
   const authStore = new InMemoryAuthStore();
   const documentStore = new InMemoryDocumentStore();
+  const pdfBytes = Buffer.from('%PDF-1.4\n%Mock PDF file content\n');
+  const mockStorageService = {
+    async download() {
+      return {
+        body: Readable.from([pdfBytes]),
+        contentType: 'application/pdf',
+        contentLength: pdfBytes.length,
+      };
+    },
+    async delete() {
+      return undefined;
+    },
+  } as unknown as StorageService;
   const app = createApp({
     authStore,
     documentStore,
+    storageService: mockStorageService,
     authConfig: {
       allowedOrigins: [TEST_ORIGIN],
       bcryptCost: 4,
@@ -94,5 +115,56 @@ describe('Versions Source API', () => {
     });
 
     assert.equal(otherRes.status, 404);
+  });
+
+  it('streams raw PDF bytes for the owner on GET /file and rejects other users', async () => {
+    const ownerFileRes = await fetch(`${baseUrl}/api/versions/${versionId}/file`, {
+      headers: { cookie: ownerCookie },
+    });
+    assert.equal(ownerFileRes.status, 200);
+    assert.equal(ownerFileRes.headers.get('content-type'), 'application/pdf');
+    const downloadedBuf = Buffer.from(await ownerFileRes.arrayBuffer());
+    assert.equal(downloadedBuf.toString('utf8'), '%PDF-1.4\n%Mock PDF file content\n');
+
+    const otherFileRes = await fetch(`${baseUrl}/api/versions/${versionId}/file`, {
+      headers: { cookie: otherCookie },
+    });
+    assert.equal(otherFileRes.status, 404);
+  });
+
+  it('deletes a version for the owner and returns 404 for non-owners', async () => {
+    const otherDeleteRes = await fetch(`${baseUrl}/api/versions/${versionId}`, {
+      method: 'DELETE',
+      headers: {
+        cookie: otherCookie,
+        origin: TEST_ORIGIN,
+        'x-csrf-token': extractCsrfToken(otherCookie),
+      },
+    });
+    assert.equal(otherDeleteRes.status, 404);
+
+    const ownerDeleteRes = await fetch(`${baseUrl}/api/versions/${versionId}`, {
+      method: 'DELETE',
+      headers: {
+        cookie: ownerCookie,
+        origin: TEST_ORIGIN,
+        'x-csrf-token': extractCsrfToken(ownerCookie),
+      },
+    });
+    assert.equal(ownerDeleteRes.status, 200);
+    const deleteBody = (await ownerDeleteRes.json()) as {
+      documentId: string;
+      versionId: string;
+      deleted: boolean;
+      currentVersionId: string | null;
+    };
+    assert.equal(deleteBody.deleted, true);
+    assert.equal(deleteBody.versionId, versionId);
+    assert.equal(deleteBody.currentVersionId, null);
+
+    const afterDeleteRes = await fetch(`${baseUrl}/api/versions/${versionId}/source`, {
+      headers: { cookie: ownerCookie },
+    });
+    assert.equal(afterDeleteRes.status, 404);
   });
 });

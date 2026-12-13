@@ -16,6 +16,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { ApiClientError } from '@/lib/api-client';
 import { DocumentLibrary } from './document-library';
+import { consumePendingChatScope } from '@/lib/chat-scope';
 import { VersionHistoryPanel } from './version-history-panel';
 
 ensureDomEnvironment();
@@ -159,9 +160,10 @@ describe('DocumentLibrary component tests', () => {
     await user.click(screen.getByRole('button', { name: /clear search/i }));
     assert.ok(screen.getByTestId(`document-card-${DOC_ID}`));
 
-    // Start chat navigates to /chat?documentId=<id>
+    // Start chat navigates to /chat without exposing documentId in the URL
     await user.click(screen.getByTestId(`start-chat-${DOC_ID}`));
-    assert.deepEqual(recorded.pushed, [`/chat?documentId=${DOC_ID}`]);
+    assert.deepEqual(recorded.pushed, ['/chat']);
+    assert.equal(consumePendingChatScope()?.documentId, DOC_ID);
   });
 
   it('validates upload form client-side and reports progress on valid upload', async () => {
@@ -217,10 +219,13 @@ describe('DocumentLibrary component tests', () => {
 
     // Submit empty form -> validation feedback
     await user.click(screen.getByTestId('submit-upload-button'));
-    assert.match(screen.getByTestId('document-upload-form').textContent ?? '', /select a pdf/i);
+    assert.match(
+      screen.getByTestId('document-upload-form').textContent ?? '',
+      /select a document/i,
+    );
 
     // Select a valid PDF file
-    const fileInput = screen.getByLabelText(/pdf file/i);
+    const fileInput = screen.getByLabelText(/document file/i);
     const pdfFile = new File(['%PDF-1.4\n'], 'roadmap-2026.pdf', { type: 'application/pdf' });
     fireEvent.change(fileInput, { target: { files: [pdfFile] } });
 
@@ -234,6 +239,54 @@ describe('DocumentLibrary component tests', () => {
       assert.ok(screen.getByTestId(`document-card-${DOC_ID}`));
     });
     assert.equal(uploadedTitle, 'roadmap-2026');
+  });
+
+  it('deletes a document after inline confirmation and removes it from the library', async () => {
+    const user = userEvent.setup();
+    const doc = makeDocument({
+      id: DOC_ID,
+      title: 'Delete Me',
+      currentVersionId: VER_1_ID,
+    });
+    let deletedId: string | null = null;
+
+    render(
+      <TestRouterProvider>
+        <DocumentLibrary
+          listDocumentsFn={async () => ({
+            items: [doc],
+            meta: { page: 1, limit: 50, total: 1, totalPages: 1 },
+          })}
+          deleteDocumentFn={async (id) => {
+            deletedId = id;
+            return {
+              documentId: id,
+              deleted: true,
+              storageObjectsPendingCleanup: false,
+              status: 'COMPLETED',
+              attempts: 1,
+              lastError: null,
+              completedAt: '2026-12-12T10:00:05.000Z',
+            };
+          }}
+        />
+      </TestRouterProvider>,
+    );
+
+    await waitFor(() => {
+      assert.ok(screen.getByTestId(`document-card-${DOC_ID}`));
+    });
+
+    await user.click(screen.getByTestId(`doc-actions-menu-${DOC_ID}`));
+    await user.click(screen.getByTestId(`delete-document-${DOC_ID}`));
+    assert.ok(screen.getByTestId(`confirm-delete-${DOC_ID}`));
+    await user.click(screen.getByTestId(`confirm-delete-${DOC_ID}`));
+
+    await waitFor(() => {
+      assert.equal(screen.queryByTestId(`document-card-${DOC_ID}`), null);
+    });
+    assert.equal(deletedId, DOC_ID);
+    assert.ok(screen.getByTestId('delete-document-notice'));
   });
 
   it('marks only the completed currentVersionId as Current and never marks a FAILED version current', () => {

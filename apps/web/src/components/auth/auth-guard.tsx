@@ -1,8 +1,8 @@
 'use client';
 
-import { Loader2 } from 'lucide-react';
 import { usePathname, useRouter } from 'next/navigation';
 import * as React from 'react';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from './auth-provider';
 
 export interface AuthGuardProps {
@@ -29,13 +29,32 @@ export function AuthGuard({ children, loginPath = '/login' }: AuthGuardProps) {
   if (status === 'loading') {
     return (
       <main
-        className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground"
+        className="flex min-h-screen flex-col bg-background text-foreground"
         role="status"
         aria-live="polite"
       >
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          <span>Checking your session...</span>
+        <span className="sr-only">Checking your session...</span>
+        <div className="border-b">
+          <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-6">
+            <div className="flex items-center gap-4">
+              <Skeleton className="h-5 w-20" />
+              <Skeleton className="hidden h-5 w-44 md:block" />
+            </div>
+            <div className="flex items-center gap-3">
+              <Skeleton className="h-8 w-20 rounded-lg" />
+              <Skeleton className="size-8 rounded-full" />
+            </div>
+          </div>
+        </div>
+        <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-6">
+          <div className="space-y-2">
+            <Skeleton className="h-7 w-48" />
+            <Skeleton className="h-4 w-80 max-w-full" />
+          </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            <Skeleton className="h-36 w-full rounded-xl" />
+            <Skeleton className="h-36 w-full rounded-xl" />
+          </div>
         </div>
       </main>
     );
@@ -48,7 +67,12 @@ export function AuthGuard({ children, loginPath = '/login' }: AuthGuardProps) {
         role="status"
         aria-live="polite"
       >
-        <p className="text-sm text-muted-foreground">Redirecting to sign in...</p>
+        <span className="sr-only">Redirecting to sign in...</span>
+        <div className="w-full max-w-sm space-y-3 rounded-xl border bg-card p-6">
+          <Skeleton className="h-5 w-36" />
+          <Skeleton className="h-4 w-full" />
+          <Skeleton className="h-9 w-full rounded-lg" />
+        </div>
       </main>
     );
   }

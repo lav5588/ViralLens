@@ -1,4 +1,6 @@
-import { createDbPool, sanitizeDbError, seedDatabase } from '../index.js';
+import { createDbPool, loadLocalEnv, sanitizeDbError, seedDatabase } from '../index.js';
+
+loadLocalEnv();
 
 async function main(): Promise<void> {
   const pool = createDbPool();

@@ -1,6 +1,7 @@
 import {
   conversationMessagesResponseSchema,
   conversationSummarySchema,
+  deleteConversationResponseSchema,
   listConversationsResponseSchema,
   sendMessageResponseSchema,
   versionSourceResponseSchema,
@@ -8,9 +9,11 @@ import {
   type ConversationMessagesResponse,
   type ConversationSummary,
   type CreateConversationRequest,
+  type DeleteConversationResponse,
   type ListConversationsResponse,
   type SendMessageRequest,
   type SendMessageResponse,
+  type UpdateConversationRequest,
   type VersionSourceResponse,
 } from '@virallens/shared';
 import {
@@ -147,6 +150,12 @@ export async function sendChatMessage(
       body: JSON.stringify({
         content: input.content,
         documentId: input.documentId ?? null,
+        ...(input.documentIds && input.documentIds.length > 0
+          ? { documentIds: input.documentIds }
+          : {}),
+        ...(input.documentTargets && input.documentTargets.length > 0
+          ? { documentTargets: input.documentTargets }
+          : {}),
         versionId: input.documentId ? (input.versionId ?? null) : null,
       }),
     },
@@ -158,6 +167,57 @@ export async function sendChatMessage(
   }
 
   return parseJsonWithSchema(sendMessageResponseSchema, await response.json(), response.status);
+}
+
+export async function renameConversation(
+  conversationId: string,
+  input: UpdateConversationRequest,
+  options: ApiClientOptions = {},
+): Promise<ConversationSummary> {
+  const response = await performRequest(
+    `/api/conversations/${encodeURIComponent(conversationId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getCsrfHeaders(options.cookieHeader),
+      },
+      body: JSON.stringify({ title: input.title }),
+    },
+    options,
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return parseJsonWithSchema(conversationSummarySchema, await response.json(), response.status);
+}
+
+export async function deleteConversation(
+  conversationId: string,
+  options: ApiClientOptions = {},
+): Promise<DeleteConversationResponse> {
+  const response = await performRequest(
+    `/api/conversations/${encodeURIComponent(conversationId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        ...getCsrfHeaders(options.cookieHeader),
+      },
+    },
+    options,
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return parseJsonWithSchema(
+    deleteConversationResponseSchema,
+    await response.json(),
+    response.status,
+  );
 }
 
 export async function getVersionSource(

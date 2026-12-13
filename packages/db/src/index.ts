@@ -5,6 +5,7 @@ export {
   DEFAULT_POOL_MAX,
   MAX_EMBEDDING_DIMENSIONS,
   getEmbeddingDimensions,
+  loadLocalEnv,
   parseDatabaseConfig,
   sanitizeDbError,
   type DatabaseConfig,

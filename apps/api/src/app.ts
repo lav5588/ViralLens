@@ -206,6 +206,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
     createVersionsRouter({
       documentStore,
       storageService,
+      originCheckMiddleware,
+      csrfMiddleware,
     }),
   );
 

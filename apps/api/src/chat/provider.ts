@@ -164,6 +164,7 @@ async function postOpenAIJson<TPayload>(options: {
         error instanceof ChatProviderError &&
         error.retryable &&
         error.reason !== 'rate_limit' &&
+        error.reason !== 'timeout' &&
         attempt < options.maxRetries;
 
       if (!canRetry) {

@@ -17,7 +17,8 @@ import {
   renewJobLease,
   type ClaimedJob,
 } from './job-repository.js';
-import { extractPdfDocument } from './pdf-extractor.js';
+import { extractDocument } from './document-extractor.js';
+import type { extractPdfDocument } from './pdf-extractor.js';
 
 export interface WorkerDependencies {
   db: Database;
@@ -25,6 +26,7 @@ export interface WorkerDependencies {
   embeddingProvider: EmbeddingProvider;
   config: WorkerConfig;
   extractPdf?: typeof extractPdfDocument;
+  extractDocument?: typeof extractDocument;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -100,8 +102,17 @@ export async function processClaimedJob(
       );
     }
 
-    const extract = deps.extractPdf ?? extractPdfDocument;
-    const extracted = await extract(pdfBuffer);
+    const extracted = deps.extractDocument
+      ? await deps.extractDocument(pdfBuffer, {
+          mimeType: job.mimeType,
+          originalFilename: job.originalFilename,
+        })
+      : deps.extractPdf
+        ? await deps.extractPdf(pdfBuffer)
+        : await extractDocument(pdfBuffer, {
+            mimeType: job.mimeType,
+            originalFilename: job.originalFilename,
+          });
 
     const chunks = chunkDocument(extracted, {
       maxTokens: deps.config.chunkMaxTokens,

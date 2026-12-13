@@ -239,6 +239,12 @@ export const messages = pgTable(
     userId: uuid('user_id').notNull(),
     role: varchar('role', { length: 20 }).$type<MessageRole>().notNull(),
     content: text('content').notNull(),
+    scopedDocuments: jsonb('scoped_documents').$type<Array<{
+      documentId: string;
+      documentTitle: string;
+      versionId?: string | null;
+      versionNumber?: number | null;
+    }> | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [

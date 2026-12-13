@@ -100,7 +100,7 @@ export function DocumentUploadForm({
       if (error instanceof ApiClientError) {
         setServerError(error.message);
       } else {
-        setServerError('Unable to upload PDF. Please try again.');
+        setServerError('Unable to upload document. Please try again.');
       }
     } finally {
       setIsUploading(false);
@@ -116,13 +116,13 @@ export function DocumentUploadForm({
             <span>
               {targetDocument
                 ? `Upload new version for "${targetDocument.title}"`
-                : 'Upload PDF document'}
+                : 'Upload document'}
             </span>
           </CardTitle>
           <CardDescription>
             {targetDocument
-              ? 'Add a new PDF version. If processing fails, your current completed version remains active.'
-              : 'PDF files up to 50 MB are supported. Text extraction and indexing start automatically.'}
+              ? 'Add a new file version. If processing fails, your current completed version remains active.'
+              : 'PDF, TXT, DOC, and DOCX files up to 50 MB are supported. Text extraction and indexing start automatically.'}
           </CardDescription>
         </div>
         {onCancel && (
@@ -176,12 +176,12 @@ export function DocumentUploadForm({
           )}
 
           <div className="space-y-1.5">
-            <Label htmlFor={fileInputId}>PDF file</Label>
+            <Label htmlFor={fileInputId}>Document file (PDF, TXT, DOC, DOCX)</Label>
             <Input
               ref={fileInputRef}
               id={fileInputId}
               type="file"
-              accept=".pdf,application/pdf"
+              accept=".pdf,.txt,.doc,.docx,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               onChange={handleFileChange}
               disabled={isUploading}
               aria-invalid={Boolean(fieldErrors.file)}
@@ -210,7 +210,7 @@ export function DocumentUploadForm({
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span className="flex items-center gap-1.5">
                   <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                  <span>Uploading PDF...</span>
+                  <span>Uploading document...</span>
                 </span>
                 <span>{uploadProgress}%</span>
               </div>
@@ -238,7 +238,7 @@ export function DocumentUploadForm({
               ) : (
                 <>
                   <Upload aria-hidden="true" />
-                  <span>{isNewVersion ? 'Upload version' : 'Upload PDF'}</span>
+                  <span>{isNewVersion ? 'Upload version' : 'Upload document'}</span>
                 </>
               )}
             </Button>

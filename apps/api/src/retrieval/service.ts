@@ -23,6 +23,9 @@ export interface RetrieveChunksInput {
   userId: string;
   queryEmbedding: number[];
   documentId?: string | null | undefined;
+  documentIds?: string[] | null | undefined;
+  documentTargets?:
+    Array<{ documentId: string; versionId?: string | null | undefined }> | null | undefined;
   versionId?: string | null | undefined;
   topK?: number | undefined;
   minSimilarity?: number | undefined;
@@ -207,12 +210,37 @@ function buildVectorSearchQuery(
           AND dc.document_version_id = d.current_version_id
           AND dv.id = d.current_version_id
         `
-      : sql`
-          AND d.id = ${scope.documentId}::uuid
-          AND dc.document_id = ${scope.documentId}::uuid
-          AND dc.document_version_id = ${scope.versionId}::uuid
-          AND dv.id = ${scope.versionId}::uuid
-        `;
+      : scope.mode === 'DOCUMENTS_LATEST'
+        ? sql`
+            AND d.id IN (${sql.join(
+              scope.documentIds.map((id) => sql`${id}::uuid`),
+              sql`, `,
+            )})
+            AND dc.document_id IN (${sql.join(
+              scope.documentIds.map((id) => sql`${id}::uuid`),
+              sql`, `,
+            )})
+            AND d.current_version_id IS NOT NULL
+            AND dc.document_version_id = d.current_version_id
+            AND dv.id = d.current_version_id
+          `
+        : scope.mode === 'DOCUMENTS_VERSIONS'
+          ? sql`
+              AND dc.document_version_id IN (${sql.join(
+                scope.targets.map((target) => sql`${target.versionId}::uuid`),
+                sql`, `,
+              )})
+              AND dv.id IN (${sql.join(
+                scope.targets.map((target) => sql`${target.versionId}::uuid`),
+                sql`, `,
+              )})
+            `
+          : sql`
+              AND d.id = ${scope.documentId}::uuid
+              AND dc.document_id = ${scope.documentId}::uuid
+              AND dc.document_version_id = ${scope.versionId}::uuid
+              AND dv.id = ${scope.versionId}::uuid
+            `;
 
   return sql<RawRetrievalRow>`
     SELECT
@@ -295,6 +323,8 @@ export class PostgresRetrievalService implements RetrievalService {
     const scope = await resolveAndValidateRetrievalScope(lookup, {
       userId: input.userId,
       documentId: input.documentId,
+      documentIds: input.documentIds,
+      documentTargets: input.documentTargets,
       versionId: input.versionId,
     });
 

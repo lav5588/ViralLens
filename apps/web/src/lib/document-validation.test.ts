@@ -10,23 +10,45 @@ import {
 import { computeNextPollDelay } from './use-version-polling';
 
 describe('document-validation', () => {
-  it('derives clean titles from PDF filenames', () => {
+  it('derives clean titles from supported document filenames', () => {
     assert.equal(deriveTitleFromFilename('Quarterly Report.pdf'), 'Quarterly Report');
+    assert.equal(deriveTitleFromFilename('Meeting Notes.txt'), 'Meeting Notes');
+    assert.equal(deriveTitleFromFilename('Proposal.docx'), 'Proposal');
     assert.equal(deriveTitleFromFilename('  .PDF '), 'Untitled document');
   });
 
-  it('rejects missing, non-PDF, empty, and oversized files', () => {
+  it('accepts PDF, TXT, DOC, DOCX and rejects missing, unsupported, empty, and oversized files', () => {
     const missing = validatePdfUploadInput({ file: null, title: 'Doc', requireTitle: true });
     assert.equal(missing.ok, false);
     if (!missing.ok) {
-      assert.match(missing.errors.file ?? '', /select a pdf/i);
+      assert.match(missing.errors.file ?? '', /select a document/i);
     }
 
     const txtFile = new File(['hello'], 'notes.txt', { type: 'text/plain' });
-    const wrongType = validatePdfUploadInput({ file: txtFile, title: 'Doc', requireTitle: true });
+    assert.equal(
+      validatePdfUploadInput({ file: txtFile, title: 'Notes', requireTitle: true }).ok,
+      true,
+    );
+
+    const docFile = new File(['doc-bytes'], 'legacy.doc', { type: 'application/msword' });
+    assert.equal(
+      validatePdfUploadInput({ file: docFile, title: 'Legacy', requireTitle: true }).ok,
+      true,
+    );
+
+    const docxFile = new File(['docx-bytes'], 'spec.docx', {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    assert.equal(
+      validatePdfUploadInput({ file: docxFile, title: 'Spec', requireTitle: true }).ok,
+      true,
+    );
+
+    const pngFile = new File(['png'], 'image.png', { type: 'image/png' });
+    const wrongType = validatePdfUploadInput({ file: pngFile, title: 'Doc', requireTitle: true });
     assert.equal(wrongType.ok, false);
     if (!wrongType.ok) {
-      assert.match(wrongType.errors.file ?? '', /only pdf/i);
+      assert.match(wrongType.errors.file ?? '', /only pdf, txt, doc, and docx/i);
     }
 
     const emptyPdf = new File([], 'empty.pdf', { type: 'application/pdf' });

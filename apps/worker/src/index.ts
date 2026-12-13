@@ -1,4 +1,4 @@
-import { closeDbPool, getDb } from '@virallens/db';
+import { closeDbPool, getDb, loadLocalEnv } from '@virallens/db';
 import { createHealthStatus, type HealthStatus } from '@virallens/shared';
 import { createStorageService } from '@virallens/storage';
 import { parseWorkerConfig } from './config.js';
@@ -14,6 +14,7 @@ export function getWorkerReadiness(): HealthStatus {
 }
 
 function createRuntimeDependencies(): WorkerDependencies {
+  loadLocalEnv();
   const config = parseWorkerConfig();
   if (!config.aiApiKey) {
     throw new Error('AI_API_KEY environment variable is required to start the worker');

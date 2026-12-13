@@ -4,6 +4,7 @@ import {
   documentIdParamSchema,
   listDocumentsQuerySchema,
   paginationQuerySchema,
+  updateDocumentRequestSchema,
 } from '@virallens/shared';
 import {
   generateOpaqueObjectKey,
@@ -201,6 +202,7 @@ export function createDocumentsRouter({
       userId: req.auth!.userId,
       page: parsedQuery.data.page,
       limit: parsedQuery.data.limit,
+      ...(parsedQuery.data.search ? { search: parsedQuery.data.search } : {}),
     });
 
     res.status(200).json(result);
@@ -352,6 +354,44 @@ export function createDocumentsRouter({
 
     res.status(200).json(versions);
   });
+
+  router.patch(
+    '/:documentId',
+    requireAuth,
+    originCheckMiddleware,
+    csrfMiddleware,
+    async (req, res) => {
+      const parsedParams = documentIdParamSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json(createValidationErrorResponse(parsedParams.error));
+        return;
+      }
+
+      const parsedBody = updateDocumentRequestSchema.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        res.status(400).json(createValidationErrorResponse(parsedBody.error));
+        return;
+      }
+
+      const updated = await documentStore.updateDocumentTitle({
+        userId: req.auth!.userId,
+        documentId: parsedParams.data.documentId,
+        title: parsedBody.data.title,
+      });
+
+      if (!updated) {
+        res.status(404).json(
+          createApiErrorResponse({
+            code: 'NOT_FOUND',
+            message: 'Document not found',
+          }),
+        );
+        return;
+      }
+
+      res.status(200).json(updated);
+    },
+  );
 
   router.delete(
     '/:documentId',
