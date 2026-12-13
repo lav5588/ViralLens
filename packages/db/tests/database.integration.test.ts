@@ -54,6 +54,7 @@ describe('PostgreSQL + pgvector database foundation', () => {
       '0004_processing_job_leases.sql',
       '0005_document_deletion_outbox.sql',
       '0006_enable_row_level_security.sql',
+      '0007_message_scoped_documents.sql',
     ]);
 
     const extResult = await pool.query<{ extname: string }>(
