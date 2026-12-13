@@ -1,4 +1,4 @@
-import { getDb } from '@virallens/db';
+import { checkDbHealth, getDb, getDbPool } from '@virallens/db';
 import { createApiErrorResponse, createHealthStatus } from '@virallens/shared';
 import { createStorageService, type StorageService } from '@virallens/storage';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -153,6 +153,28 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   app.get('/health', (_req, res) => {
     res.status(200).json(createHealthStatus('api'));
+  });
+
+  app.get('/ready', async (_req, res) => {
+    try {
+      const dbHealth = await checkDbHealth(getDbPool());
+      if (!dbHealth.ok) {
+        throw new Error(dbHealth.error ?? 'Database health check failed');
+      }
+      await storageService.checkHealth();
+      res.status(200).json(createHealthStatus('api'));
+    } catch (error) {
+      logOperationalEvent({
+        level: 'error',
+        event: 'api_readiness_failed',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      res.status(503).json({
+        status: 'error',
+        service: 'api',
+        timestamp: new Date().toISOString(),
+      });
+    }
   });
 
   const rateLimitMiddleware = createRateLimitMiddleware({

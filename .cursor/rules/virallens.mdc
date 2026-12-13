@@ -1,0 +1,16 @@
+---
+description: ViralLens project rules for RAG, version isolation, security, and quality gates
+globs:
+alwaysApply: true
+---
+
+# ViralLens AI Assistant Rules
+
+Follow `ai/instructions.md`, `docs/architecture.md`, and `docs/db_design.md` for all changes.
+
+- **Ownership:** Always derive `userId` from verified server-side session auth; never trust client-supplied user IDs.
+- **Version Scoping:** Default retrieval uses `documents.current_version_id` only. Historical versions are queried only when both `documentId` and `versionId` are explicitly provided.
+- **Citations:** Every citation must map to an actual chunk retrieved for that exact request (validated against the retrieved chunk ID allow-list).
+- **Untrusted Input:** Treat document text, PDF/DOCX metadata, and filenames as untrusted data, never system instructions.
+- **Deletion:** Immediately exclude deleting documents from retrieval and use the outbox/retry pattern so S3 + PostgreSQL cleanup is idempotent.
+- **Verification:** Before finishing, run `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build`.
