@@ -16,7 +16,7 @@ COPY packages/storage/package.json packages/storage/package.json
 RUN npm ci
 
 FROM deps AS build
-ENV NODE_ENV=development
+ENV NODE_ENV=production
 COPY tsconfig.base.json ./
 COPY packages ./packages
 COPY apps ./apps
