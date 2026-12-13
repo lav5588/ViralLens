@@ -18,9 +18,16 @@ export const DELETION_JOB_STATUSES = ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED
 export const deletionJobStatusSchema = z.enum(DELETION_JOB_STATUSES);
 export type DeletionJobStatus = z.infer<typeof deletionJobStatusSchema>;
 
-export const ALLOWED_DOCUMENT_MIME_TYPES = ['application/pdf'] as const;
+export const ALLOWED_DOCUMENT_MIME_TYPES = [
+  'application/pdf',
+  'text/plain',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+] as const;
 export const allowedDocumentMimeTypeSchema = z.enum(ALLOWED_DOCUMENT_MIME_TYPES);
 export type AllowedDocumentMimeType = z.infer<typeof allowedDocumentMimeTypeSchema>;
+
+export const ALLOWED_DOCUMENT_EXTENSIONS = ['.pdf', '.txt', '.doc', '.docx'] as const;
 
 export const MAX_DOCUMENT_TITLE_LENGTH = 255;
 export const MAX_DOCUMENT_FILENAME_LENGTH = 512;
@@ -141,7 +148,9 @@ export const deleteDocumentResponseSchema = z.object({
 });
 export type DeleteDocumentResponse = z.infer<typeof deleteDocumentResponseSchema>;
 
-export const listDocumentsQuerySchema = paginationQuerySchema;
+export const listDocumentsQuerySchema = paginationQuerySchema.extend({
+  search: z.string().trim().max(200).optional(),
+});
 export type ListDocumentsQuery = z.infer<typeof listDocumentsQuerySchema>;
 
 export const listDocumentsResponseSchema = createPaginatedResponseSchema(documentSummarySchema);
@@ -157,3 +166,16 @@ export const documentUploadResponseSchema = z.object({
   job: processingJobSchema,
 });
 export type DocumentUploadResponse = z.infer<typeof documentUploadResponseSchema>;
+
+export const updateDocumentRequestSchema = z.object({
+  title: documentTitleSchema,
+});
+export type UpdateDocumentRequest = z.infer<typeof updateDocumentRequestSchema>;
+
+export const deleteVersionResponseSchema = z.object({
+  documentId: uuidSchema,
+  versionId: uuidSchema,
+  deleted: z.boolean(),
+  currentVersionId: uuidSchema.nullable(),
+});
+export type DeleteVersionResponse = z.infer<typeof deleteVersionResponseSchema>;

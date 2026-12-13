@@ -5,6 +5,7 @@ import {
   createValidationErrorResponse,
   listConversationsQuerySchema,
   sendMessageRequestSchema,
+  updateConversationRequestSchema,
   updateConversationSelectionRequestSchema,
 } from '@virallens/shared';
 import { Router, type Request, type RequestHandler, type Response } from 'express';
@@ -177,6 +178,63 @@ export function createConversationsRouter({
     },
   );
 
+  router.patch(
+    '/:conversationId',
+    requireAuth,
+    originCheckMiddleware,
+    csrfMiddleware,
+    async (req, res) => {
+      const parsedParams = conversationIdParamSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json(createValidationErrorResponse(parsedParams.error));
+        return;
+      }
+
+      const parsedBody = updateConversationRequestSchema.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        res.status(400).json(createValidationErrorResponse(parsedBody.error));
+        return;
+      }
+
+      try {
+        const updated = await chatService.renameConversation({
+          userId: req.auth!.userId,
+          conversationId: parsedParams.data.conversationId,
+          title: parsedBody.data.title,
+        });
+
+        res.status(200).json(updated);
+      } catch (error) {
+        handleChatRouteError(error, req, res, parsedParams.data.conversationId);
+      }
+    },
+  );
+
+  router.delete(
+    '/:conversationId',
+    requireAuth,
+    originCheckMiddleware,
+    csrfMiddleware,
+    async (req, res) => {
+      const parsedParams = conversationIdParamSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        res.status(400).json(createValidationErrorResponse(parsedParams.error));
+        return;
+      }
+
+      try {
+        const result = await chatService.deleteConversation({
+          userId: req.auth!.userId,
+          conversationId: parsedParams.data.conversationId,
+        });
+
+        res.status(200).json(result);
+      } catch (error) {
+        handleChatRouteError(error, req, res, parsedParams.data.conversationId);
+      }
+    },
+  );
+
   router.post(
     '/:conversationId/messages',
     requireAuth,
@@ -202,6 +260,8 @@ export function createConversationsRouter({
           conversationId: parsedParams.data.conversationId,
           content: parsedBody.data.content,
           documentId: parsedBody.data.documentId,
+          documentIds: parsedBody.data.documentIds,
+          documentTargets: parsedBody.data.documentTargets,
           versionId: parsedBody.data.versionId,
         });
 

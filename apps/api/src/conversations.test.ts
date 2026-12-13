@@ -80,6 +80,8 @@ class StubRetrievalService implements RetrievalService {
     const scope = await resolveAndValidateRetrievalScope(this.scopeLookup, {
       userId: input.userId,
       documentId: input.documentId,
+      documentIds: input.documentIds,
+      documentTargets: input.documentTargets,
       versionId: input.versionId,
     });
 
@@ -87,8 +89,14 @@ class StubRetrievalService implements RetrievalService {
       if (scope.mode === 'ALL_LATEST') {
         return true;
       }
-      if (scope.mode === 'DOCUMENT_LATEST') {
-        return chunk.documentId === scope.documentId && chunk.documentVersionId === scope.versionId;
+      if (scope.mode === 'DOCUMENTS_LATEST') {
+        return scope.documentIds.includes(chunk.documentId);
+      }
+      if (scope.mode === 'DOCUMENTS_VERSIONS') {
+        return scope.targets.some(
+          (target) =>
+            target.documentId === chunk.documentId && target.versionId === chunk.documentVersionId,
+        );
       }
       return chunk.documentId === scope.documentId && chunk.documentVersionId === scope.versionId;
     });

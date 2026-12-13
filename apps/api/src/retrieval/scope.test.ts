@@ -250,6 +250,32 @@ describe('retrieval scope resolver', () => {
       );
     }
   });
+
+  it('resolves DOCUMENTS_VERSIONS for multiple documents with per-document versions', async () => {
+    const DOC_2_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const lookup = createMockLookup({
+      async findVersionForUser({ documentId, versionId }) {
+        return { id: versionId, documentId, status: 'COMPLETED' };
+      },
+    });
+
+    const scope = await resolveAndValidateRetrievalScope(lookup, {
+      userId: USER_ID,
+      documentTargets: [
+        { documentId: DOC_ID, versionId: V1_ID },
+        { documentId: DOC_2_ID, versionId: V2_ID },
+      ],
+    });
+
+    assert.deepEqual(scope, {
+      mode: 'DOCUMENTS_VERSIONS',
+      userId: USER_ID,
+      targets: [
+        { documentId: DOC_ID, versionId: V1_ID },
+        { documentId: DOC_2_ID, versionId: V2_ID },
+      ],
+    });
+  });
 });
 
 describe('embedding validation and similarity convention', () => {

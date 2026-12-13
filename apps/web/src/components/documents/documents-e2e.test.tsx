@@ -415,7 +415,7 @@ describe('Documents E2E and session isolation flows', () => {
 
     // Upload v1
     await user.click(screen.getByTestId('open-upload-button'));
-    const fileInput = screen.getByLabelText(/pdf file/i);
+    const fileInput = screen.getByLabelText(/document file/i);
     fireEvent.change(fileInput, {
       target: { files: [new File(['%PDF-1.4'], 'e2e-spec.pdf', { type: 'application/pdf' })] },
     });
@@ -433,8 +433,9 @@ describe('Documents E2E and session isolation flows', () => {
 
     // Upload v2 configured to fail in deterministic worker
     failNextVersionUpload = true;
+    await user.click(screen.getByTestId('doc-actions-menu-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'));
     await user.click(screen.getByTestId('upload-version-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'));
-    const v2FileInput = screen.getByLabelText(/pdf file/i);
+    const v2FileInput = screen.getByLabelText(/document file/i);
     fireEvent.change(v2FileInput, {
       target: { files: [new File(['%PDF-1.4'], 'e2e-spec-v2.pdf', { type: 'application/pdf' })] },
     });
@@ -446,6 +447,7 @@ describe('Documents E2E and session isolation flows', () => {
     });
 
     // Open version history and verify v1 is still Current and v2 is FAILED (not Current)
+    await user.click(screen.getByTestId('doc-actions-menu-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'));
     await user.click(screen.getByTestId('view-versions-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'));
     await waitFor(() => {
       assert.ok(screen.getByTestId('version-row-2'));

@@ -1,3 +1,4 @@
+import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { ensureDomEnvironment, TestRouterProvider } from '@/test/dom-setup';
 import type {
   ConversationMessagesResponse,
@@ -252,24 +253,33 @@ describe('ChatWorkspace E2E and accessibility tests', () => {
     await user.type(composer, 'How much PTO do employees get?{Enter}');
 
     await waitFor(() => {
-      assert.ok(screen.getByTestId('citation-card-88888888-8888-4888-8888-000000000002'));
+      assert.ok(screen.getByText('Sources (1)'));
     });
+    // Sources are collapsed by default until clicked
+    assert.equal(screen.queryByTestId('citation-card-88888888-8888-4888-8888-000000000002'), null);
+    await user.click(screen.getByText('Sources (1)'));
+    assert.ok(screen.getByTestId('citation-card-88888888-8888-4888-8888-000000000002'));
 
-    // 2. Document-specific chat
-    const docSelect = screen.getByLabelText('Document scope');
-    await user.selectOptions(docSelect, DOC_1_ID);
+    // 2. Document-specific chat (latest v2)
+    const addScopeTrigger = screen.getByTestId('chat-scope-add-trigger');
+    await user.click(addScopeTrigger);
+    await user.click(screen.getByTestId(`scope-doc-option-${DOC_1_ID}`));
+    await waitFor(() => {
+      assert.ok(screen.getByTestId(`scope-version-option-${VER_2_ID}`));
+    });
+    await user.click(screen.getByTestId(`scope-version-option-${VER_2_ID}`));
 
     await waitFor(() => {
       assert.ok(
         screen
           .getByTestId('active-scope-indicator')
-          .textContent?.includes('Employee Handbook (latest completed version)'),
+          .textContent?.includes('Employee Handbook · v2 (exact version)'),
       );
     });
 
     // 3. Historical-version chat (v1)
-    const versionSelect = screen.getByLabelText('Version scope');
-    await user.selectOptions(versionSelect, VER_1_ID);
+    await user.click(screen.getByTestId(`scope-version-option-${VER_1_ID}`));
+    await user.click(addScopeTrigger);
 
     await waitFor(() => {
       assert.ok(
@@ -288,6 +298,8 @@ describe('ChatWorkspace E2E and accessibility tests', () => {
     });
 
     // 4. Citation opens source viewer at cited page/chunk, and Escape closes it
+    const sourceToggles = screen.getAllByRole('button', { name: /Sources \(/i });
+    await user.click(sourceToggles[1]!);
     const citationButton = screen.getByTestId('citation-card-88888888-8888-4888-8888-000000000004');
     await user.click(citationButton);
 
@@ -300,11 +312,13 @@ describe('ChatWorkspace E2E and accessibility tests', () => {
     await user.keyboard('{Escape}');
     assert.equal(screen.queryByTestId('source-viewer'), null);
 
-    // 5. Refresh restores conversation
+    // 5. Refresh restores conversation when conversationId is in URL
     cleanup();
     render(
       <TestRouterProvider pathname="/chat">
-        <ChatWorkspace />
+        <SearchParamsContext.Provider value={new URLSearchParams(`conversationId=${CONV_1_ID}`)}>
+          <ChatWorkspace />
+        </SearchParamsContext.Provider>
       </TestRouterProvider>,
     );
 

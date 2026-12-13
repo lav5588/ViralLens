@@ -67,7 +67,7 @@ describe('document, version, and pagination schemas', () => {
     assert.equal(jobStatusSchema.safeParse('UPLOADED').success, false);
   });
 
-  it('validates upload metadata and rejects non-PDF or oversized files', () => {
+  it('validates upload metadata and rejects unsupported or oversized files', () => {
     const valid = documentUploadMetadataSchema.safeParse({
       title: 'Quarterly Report',
       originalFilename: 'q4-report.pdf',
@@ -77,9 +77,30 @@ describe('document, version, and pagination schemas', () => {
     });
     assert.equal(valid.success, true);
 
-    const badMime = documentUploadMetadataSchema.safeParse({
+    const validTxt = documentUploadMetadataSchema.safeParse({
       originalFilename: 'notes.txt',
       mimeType: 'text/plain',
+      fileSizeBytes: 500,
+    });
+    assert.equal(validTxt.success, true);
+
+    const validDoc = documentUploadMetadataSchema.safeParse({
+      originalFilename: 'legacy.doc',
+      mimeType: 'application/msword',
+      fileSizeBytes: 1500,
+    });
+    assert.equal(validDoc.success, true);
+
+    const validDocx = documentUploadMetadataSchema.safeParse({
+      originalFilename: 'spec.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      fileSizeBytes: 2500,
+    });
+    assert.equal(validDocx.success, true);
+
+    const badMime = documentUploadMetadataSchema.safeParse({
+      originalFilename: 'diagram.png',
+      mimeType: 'image/png',
       fileSizeBytes: 500,
     });
     assert.equal(badMime.success, false);

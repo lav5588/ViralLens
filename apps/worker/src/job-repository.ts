@@ -18,6 +18,8 @@ export interface ClaimedJob {
   documentId: string;
   userId: string;
   storageKey: string;
+  mimeType: string;
+  originalFilename: string;
   attempts: number;
   leaseExpiresAt: Date;
 }
@@ -94,6 +96,8 @@ export async function claimNextPendingJob(
       .returning({
         documentId: documentVersions.documentId,
         storageKey: documentVersions.storageKey,
+        mimeType: documentVersions.mimeType,
+        originalFilename: documentVersions.originalFilename,
       });
 
     if (!versionRow) {
@@ -106,6 +110,8 @@ export async function claimNextPendingJob(
       documentId: versionRow.documentId,
       userId: row.user_id,
       storageKey: versionRow.storageKey,
+      mimeType: versionRow.mimeType,
+      originalFilename: versionRow.originalFilename,
       attempts: Number(row.attempts),
       leaseExpiresAt:
         row.lease_expires_at instanceof Date

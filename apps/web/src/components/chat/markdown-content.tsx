@@ -231,7 +231,10 @@ export function MarkdownContent({ content, className }: MarkdownContentProps) {
   }
 
   return (
-    <div className={cn('space-y-2.5 text-sm', className)} data-testid="markdown-content">
+    <div
+      className={cn('space-y-2.5 break-words text-xs sm:text-sm', className)}
+      data-testid="markdown-content"
+    >
       {blocks}
     </div>
   );

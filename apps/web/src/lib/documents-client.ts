@@ -1,14 +1,21 @@
 import {
   apiErrorResponseSchema,
+  deleteDocumentResponseSchema,
+  deleteVersionResponseSchema,
   documentDetailSchema,
+  documentSummarySchema,
   documentUploadResponseSchema,
   listDocumentVersionsResponseSchema,
   listDocumentsResponseSchema,
   versionStatusResponseSchema,
+  type DeleteDocumentResponse,
+  type DeleteVersionResponse,
   type DocumentDetail,
+  type DocumentSummary,
   type DocumentUploadResponse,
   type ListDocumentVersionsResponse,
   type ListDocumentsResponse,
+  type UpdateDocumentRequest,
   type VersionStatusResponse,
 } from '@virallens/shared';
 import {
@@ -184,14 +191,15 @@ async function uploadMultipart(
 }
 
 export async function listDocuments(
-  params?: PaginationParams,
+  params?: PaginationParams & { search?: string },
   options: ApiClientOptions = {},
 ): Promise<ListDocumentsResponse> {
-  const response = await performRequest(
-    `/api/documents${buildPaginationQuery(params)}`,
-    { method: 'GET' },
-    options,
-  );
+  const baseQuery = buildPaginationQuery(params);
+  const trimmedSearch = params?.search?.trim();
+  const query = trimmedSearch
+    ? `${baseQuery ? `${baseQuery}&` : '?'}search=${encodeURIComponent(trimmedSearch)}`
+    : baseQuery;
+  const response = await performRequest(`/api/documents${query}`, { method: 'GET' }, options);
 
   if (!response.ok) {
     throw await parseErrorResponse(response);
@@ -280,4 +288,73 @@ export async function uploadDocumentVersion(
     params.onProgress,
     options,
   );
+}
+
+export async function updateDocumentTitle(
+  documentId: string,
+  input: UpdateDocumentRequest,
+  options: ApiClientOptions = {},
+): Promise<DocumentSummary> {
+  const response = await performRequest(
+    `/api/documents/${encodeURIComponent(documentId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getCsrfHeaders(options.cookieHeader),
+      },
+      body: JSON.stringify({ title: input.title }),
+    },
+    options,
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return parseJsonWithSchema(documentSummarySchema, await response.json(), response.status);
+}
+
+export async function deleteDocument(
+  documentId: string,
+  options: ApiClientOptions = {},
+): Promise<DeleteDocumentResponse> {
+  const response = await performRequest(
+    `/api/documents/${encodeURIComponent(documentId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        ...getCsrfHeaders(options.cookieHeader),
+      },
+    },
+    options,
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return parseJsonWithSchema(deleteDocumentResponseSchema, await response.json(), response.status);
+}
+
+export async function deleteDocumentVersion(
+  versionId: string,
+  options: ApiClientOptions = {},
+): Promise<DeleteVersionResponse> {
+  const response = await performRequest(
+    `/api/versions/${encodeURIComponent(versionId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        ...getCsrfHeaders(options.cookieHeader),
+      },
+    },
+    options,
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return parseJsonWithSchema(deleteVersionResponseSchema, await response.json(), response.status);
 }

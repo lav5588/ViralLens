@@ -1,5 +1,7 @@
-import { closeDbPool } from '@virallens/db';
+import { closeDbPool, loadLocalEnv } from '@virallens/db';
 import { createApp } from './app.js';
+
+loadLocalEnv();
 
 const port = Number(process.env.API_PORT ?? 4000);
 const app = createApp();

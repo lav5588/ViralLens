@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowRight, FileText, MessageSquare, ShieldCheck } from 'lucide-react';
+import { ArrowRight, FileText, MessageSquare } from 'lucide-react';
 import Link from 'next/link';
 import { AuthGuard } from '@/components/auth/auth-guard';
 import { useAuth } from '@/components/auth/auth-provider';
@@ -27,21 +27,7 @@ function DashboardContent() {
           </p>
         </section>
 
-        <section className="grid gap-4 md:grid-cols-3">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
-                <span>Authenticated session</span>
-              </CardTitle>
-              <CardDescription>Signed in as {user?.email}</CardDescription>
-            </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              Session cookies are HttpOnly and protected by CSRF verification on state-changing
-              requests.
-            </CardContent>
-          </Card>
-
+        <section className="grid gap-4 md:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">

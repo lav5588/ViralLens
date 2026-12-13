@@ -1,12 +1,15 @@
 'use client';
 
 import type { DocumentVersion } from '@virallens/shared';
-import { AlertCircle, History, Loader2, RefreshCw, Upload, X } from 'lucide-react';
+import { AlertCircle, ExternalLink, History, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+import * as React from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { getApiBaseUrl } from '@/lib/api-client';
 import { formatFileSize, formatTimestamp } from '@/lib/document-validation';
+import { cn } from 'cn';
 import { StatusBadge } from './status-badge';
 
 export interface VersionHistoryPanelProps {
@@ -17,6 +20,7 @@ export interface VersionHistoryPanelProps {
   error: string | null;
   onRetry: () => void;
   onUploadNewVersion: () => void;
+  onDeleteVersion?: (versionId: string) => Promise<void> | void;
   onClose?: () => void;
 }
 
@@ -28,24 +32,45 @@ export function VersionHistoryPanel({
   error,
   onRetry,
   onUploadNewVersion,
+  onDeleteVersion,
   onClose,
 }: VersionHistoryPanelProps) {
   const sortedVersions = [...versions].sort((a, b) => b.versionNumber - a.versionNumber);
+  const [confirmDeleteVersionId, setConfirmDeleteVersionId] = React.useState<string | null>(null);
+  const [deletingVersionId, setDeletingVersionId] = React.useState<string | null>(null);
+  const [deleteVersionError, setDeleteVersionError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!onClose) {
+      return;
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        onClose?.();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   return (
-    <Card data-testid="version-history-panel">
-      <CardHeader className="flex flex-row items-start justify-between gap-4">
-        <div className="space-y-1">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <History className="size-4 text-primary" aria-hidden="true" />
-            <span>Version history: {documentTitle}</span>
-          </CardTitle>
-          <CardDescription>
+    <aside
+      aria-label={`Version history for ${documentTitle}`}
+      data-testid="version-history-panel"
+      className="fixed inset-y-0 right-0 z-50 flex min-h-0 w-full max-w-lg flex-col border-l bg-card text-card-foreground shadow-xl"
+    >
+      <div className="flex flex-row items-start justify-between gap-4 border-b p-5">
+        <div className="min-w-0 space-y-1">
+          <h2 className="flex items-center gap-2 text-base font-semibold">
+            <History className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="truncate">Version history: {documentTitle}</span>
+          </h2>
+          <p className="text-xs text-muted-foreground">
             The latest successfully processed version is marked as current. Historical versions can
             be selected from the chat scope selector.
-          </CardDescription>
+          </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <Button type="button" variant="outline" size="sm" onClick={onUploadNewVersion}>
             <Upload aria-hidden="true" />
             <span>Upload new version</span>
@@ -62,17 +87,32 @@ export function VersionHistoryPanel({
             </Button>
           )}
         </div>
-      </CardHeader>
+      </div>
 
-      <CardContent>
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        {deleteVersionError ? (
+          <Alert variant="destructive" className="mb-3" data-testid="delete-version-error">
+            <AlertCircle aria-hidden="true" />
+            <AlertTitle>Unable to delete version</AlertTitle>
+            <AlertDescription>{deleteVersionError}</AlertDescription>
+          </Alert>
+        ) : null}
+
         {isLoading ? (
-          <div
-            className="flex items-center gap-2 py-6 text-sm text-muted-foreground"
-            role="status"
-            aria-live="polite"
-          >
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            <span>Loading version history...</span>
+          <div className="space-y-3" role="status" aria-live="polite">
+            <span className="sr-only">Loading version history...</span>
+            {[0, 1, 2].map((idx) => (
+              <div key={idx} className="space-y-2 rounded-lg border p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-4 w-8" />
+                    <Skeleton className="h-4 w-36" />
+                  </div>
+                  <Skeleton className="h-5 w-20 rounded-full" />
+                </div>
+                <Skeleton className="h-3 w-48" />
+              </div>
+            ))}
           </div>
         ) : error ? (
           <Alert variant="destructive">
@@ -127,12 +167,80 @@ export function VersionHistoryPanel({
                       </p>
                     )}
                   </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <a
+                      href={`${getApiBaseUrl()}/api/versions/${encodeURIComponent(version.id)}/file`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`open-version-file-${String(version.versionNumber)}`}
+                      className={cn(buttonVariants({ variant: 'outline', size: 'xs' }), 'shrink-0')}
+                    >
+                      <ExternalLink className="size-3" aria-hidden="true" />
+                      <span>Open file</span>
+                    </a>
+
+                    {onDeleteVersion ? (
+                      confirmDeleteVersionId === version.id ? (
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="xs"
+                            disabled={deletingVersionId === version.id}
+                            onClick={async () => {
+                              setDeletingVersionId(version.id);
+                              setDeleteVersionError(null);
+                              try {
+                                await onDeleteVersion(version.id);
+                                setConfirmDeleteVersionId(null);
+                              } catch (err) {
+                                setDeleteVersionError(
+                                  err instanceof Error ? err.message : 'Unable to delete version.',
+                                );
+                              } finally {
+                                setDeletingVersionId(null);
+                              }
+                            }}
+                            data-testid={`confirm-delete-version-${String(version.versionNumber)}`}
+                          >
+                            {deletingVersionId === version.id ? '...' : 'Confirm'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={deletingVersionId === version.id}
+                            onClick={() => setConfirmDeleteVersionId(null)}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={deletingVersionId === version.id}
+                          onClick={() => {
+                            setConfirmDeleteVersionId(version.id);
+                            setDeleteVersionError(null);
+                          }}
+                          aria-label={`Delete v${String(version.versionNumber)}`}
+                          data-testid={`delete-version-${String(version.versionNumber)}`}
+                        >
+                          <Trash2 className="size-3" aria-hidden="true" />
+                          <span>Delete</span>
+                        </Button>
+                      )
+                    ) : null}
+                  </div>
                 </li>
               );
             })}
           </ul>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </aside>
   );
 }

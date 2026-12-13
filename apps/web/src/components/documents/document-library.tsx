@@ -8,14 +8,20 @@ import type {
 } from '@virallens/shared';
 import {
   AlertCircle,
+  Check,
+  ExternalLink,
   FileText,
   History,
   Loader2,
   MessageSquare,
+  MoreVertical,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import * as React from 'react';
@@ -24,20 +30,26 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { ApiClientError } from '@/lib/api-client';
+import { Skeleton } from '@/components/ui/skeleton';
+import { ApiClientError, getApiBaseUrl } from '@/lib/api-client';
+import { writePendingChatScope } from '@/lib/chat-scope';
 import {
   formatFileSize,
   formatTimestamp,
   isTerminalVersionStatus,
 } from '@/lib/document-validation';
 import {
+  deleteDocument,
+  deleteDocumentVersion,
   getDocumentDetail,
   getVersionStatus,
   listDocuments,
+  updateDocumentTitle,
   uploadDocument,
   uploadDocumentVersion,
 } from '@/lib/documents-client';
 import { useVersionPolling, type PollingBackoffConfig } from '@/lib/use-version-polling';
+import { DocumentTypeIcon } from './document-type-icon';
 import { DocumentUploadForm } from './document-upload-form';
 import { StatusBadge } from './status-badge';
 import { VersionHistoryPanel } from './version-history-panel';
@@ -48,6 +60,9 @@ export interface DocumentLibraryProps {
   getVersionStatusFn?: typeof getVersionStatus;
   uploadDocumentFn?: typeof uploadDocument;
   uploadVersionFn?: typeof uploadDocumentVersion;
+  updateDocumentTitleFn?: typeof updateDocumentTitle;
+  deleteDocumentFn?: typeof deleteDocument;
+  deleteVersionFn?: typeof deleteDocumentVersion;
   pollingConfig?: PollingBackoffConfig;
   onStartChat?: (document: DocumentSummary) => void;
 }
@@ -58,6 +73,9 @@ export function DocumentLibrary({
   getVersionStatusFn = getVersionStatus,
   uploadDocumentFn = uploadDocument,
   uploadVersionFn = uploadDocumentVersion,
+  updateDocumentTitleFn = updateDocumentTitle,
+  deleteDocumentFn = deleteDocument,
+  deleteVersionFn = deleteDocumentVersion,
   pollingConfig,
   onStartChat,
 }: DocumentLibraryProps) {
@@ -77,6 +95,41 @@ export function DocumentLibrary({
   const [selectedDetail, setSelectedDetail] = React.useState<DocumentDetail | null>(null);
   const [isDetailLoading, setIsDetailLoading] = React.useState(false);
   const [detailError, setDetailError] = React.useState<string | null>(null);
+  const [confirmDeleteDocId, setConfirmDeleteDocId] = React.useState<string | null>(null);
+  const [deletingDocId, setDeletingDocId] = React.useState<string | null>(null);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [deleteNotice, setDeleteNotice] = React.useState<string | null>(null);
+  const [editingDocId, setEditingDocId] = React.useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = React.useState('');
+  const [savingTitleDocId, setSavingTitleDocId] = React.useState<string | null>(null);
+  const [editTitleError, setEditTitleError] = React.useState<string | null>(null);
+  const [openMenuDocId, setOpenMenuDocId] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!openMenuDocId) {
+      return;
+    }
+    function handlePointerDown(event: MouseEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-doc-menu]')) {
+        return;
+      }
+      setOpenMenuDocId(null);
+      setConfirmDeleteDocId(null);
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setOpenMenuDocId(null);
+        setConfirmDeleteDocId(null);
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuDocId]);
 
   // Track recently uploaded or in-flight version statuses keyed by versionId
   const [trackedVersions, setTrackedVersions] = React.useState<
@@ -291,7 +344,80 @@ export function DocumentLibrary({
       onStartChat(doc);
       return;
     }
-    router.push(`/chat?documentId=${encodeURIComponent(doc.id)}`);
+    writePendingChatScope({
+      documentId: doc.id,
+      versionId: doc.currentVersionId ?? null,
+      versionNumber: doc.currentVersion?.versionNumber ?? null,
+      title: doc.title,
+    });
+    router.push('/chat');
+  }
+
+  async function handleDeleteDocument(doc: DocumentSummary) {
+    setDeletingDocId(doc.id);
+    setDeleteError(null);
+    setDeleteNotice(null);
+    try {
+      const result = await deleteDocumentFn(doc.id);
+      setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
+      setConfirmDeleteDocId(null);
+      if (selectedDocId === doc.id) {
+        setSelectedDocId(null);
+        setSelectedDetail(null);
+        setDetailError(null);
+      }
+      if (typeof uploadTarget === 'object' && uploadTarget?.id === doc.id) {
+        setUploadTarget(null);
+      }
+      if (result.storageObjectsPendingCleanup) {
+        setDeleteNotice(
+          `Deleted "${doc.title}" from your library. Object storage cleanup is pending retry (${result.lastError ?? 'scheduled'}).`,
+        );
+      } else {
+        setDeleteNotice(`Deleted "${doc.title}" and cleaned up all stored files.`);
+      }
+    } catch (error) {
+      setDeleteError(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Unable to delete the document. Please try again.',
+      );
+    } finally {
+      setDeletingDocId(null);
+    }
+  }
+
+  function startEditingTitle(doc: DocumentSummary) {
+    setEditingDocId(doc.id);
+    setEditingTitle(doc.title);
+    setEditTitleError(null);
+  }
+
+  async function handleSaveTitle(docId: string) {
+    const trimmed = editingTitle.trim();
+    if (!trimmed) {
+      setEditTitleError('Document title cannot be empty.');
+      return;
+    }
+    setSavingTitleDocId(docId);
+    setEditTitleError(null);
+    try {
+      const updated = await updateDocumentTitleFn(docId, { title: trimmed });
+      setDocuments((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setSelectedDetail((prev) =>
+        prev && prev.id === updated.id ? { ...prev, title: updated.title } : prev,
+      );
+      setEditingDocId(null);
+      setEditingTitle('');
+    } catch (error) {
+      setEditTitleError(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Unable to update document title. Please try again.',
+      );
+    } finally {
+      setSavingTitleDocId(null);
+    }
   }
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -324,7 +450,8 @@ export function DocumentLibrary({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Document library</h1>
           <p className="text-sm text-muted-foreground">
-            Upload PDFs, monitor processing status, browse version history, and start scoped chats.
+            Upload PDF, TXT, DOC, or DOCX files, monitor processing status, browse version history,
+            and start scoped chats.
           </p>
         </div>
 
@@ -334,9 +461,24 @@ export function DocumentLibrary({
           data-testid="open-upload-button"
         >
           <Plus aria-hidden="true" />
-          <span>Upload PDF</span>
+          <span>Upload file</span>
         </Button>
       </div>
+
+      {deleteError && (
+        <Alert variant="destructive" data-testid="delete-document-error">
+          <AlertCircle aria-hidden="true" />
+          <AlertTitle>Unable to delete document</AlertTitle>
+          <AlertDescription>{deleteError}</AlertDescription>
+        </Alert>
+      )}
+
+      {deleteNotice && (
+        <Alert data-testid="delete-document-notice">
+          <AlertTitle>Document deleted</AlertTitle>
+          <AlertDescription>{deleteNotice}</AlertDescription>
+        </Alert>
+      )}
 
       {uploadTarget && (
         <DocumentUploadForm
@@ -349,29 +491,50 @@ export function DocumentLibrary({
       )}
 
       {selectedDocId && (
-        <VersionHistoryPanel
-          documentTitle={
-            selectedDetail?.title ??
-            documents.find((d) => d.id === selectedDocId)?.title ??
-            'Document'
-          }
-          versions={selectedDetail?.versions ?? []}
-          currentVersionId={selectedDetail?.currentVersionId ?? null}
-          isLoading={isDetailLoading}
-          error={detailError}
-          onRetry={() => void loadDetail(selectedDocId)}
-          onUploadNewVersion={() => {
-            const doc = documents.find((d) => d.id === selectedDocId);
-            if (doc) {
-              setUploadTarget({ id: doc.id, title: doc.title });
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/50"
+            onClick={() => {
+              setSelectedDocId(null);
+              setSelectedDetail(null);
+              setDetailError(null);
+            }}
+            aria-hidden="true"
+          />
+          <VersionHistoryPanel
+            documentTitle={
+              selectedDetail?.title ??
+              documents.find((d) => d.id === selectedDocId)?.title ??
+              'Document'
             }
-          }}
-          onClose={() => {
-            setSelectedDocId(null);
-            setSelectedDetail(null);
-            setDetailError(null);
-          }}
-        />
+            versions={selectedDetail?.versions ?? []}
+            currentVersionId={selectedDetail?.currentVersionId ?? null}
+            isLoading={isDetailLoading}
+            error={detailError}
+            onRetry={() => void loadDetail(selectedDocId)}
+            onUploadNewVersion={() => {
+              const doc = documents.find((d) => d.id === selectedDocId);
+              if (doc) {
+                setSelectedDocId(null);
+                setSelectedDetail(null);
+                setDetailError(null);
+                setUploadTarget({ id: doc.id, title: doc.title });
+              }
+            }}
+            onDeleteVersion={async (versionId) => {
+              await deleteVersionFn(versionId);
+              await Promise.all([
+                loadDetail(selectedDocId),
+                listDocumentsFn({ page: 1, limit: 50 }).then((res) => setDocuments(res.items)),
+              ]);
+            }}
+            onClose={() => {
+              setSelectedDocId(null);
+              setSelectedDetail(null);
+              setDetailError(null);
+            }}
+          />
+        </>
       )}
 
       {documents.length > 0 && (
@@ -393,12 +556,31 @@ export function DocumentLibrary({
       )}
 
       {isLoading ? (
-        <Card role="status" aria-live="polite" data-testid="library-loading">
-          <CardContent className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            <span>Loading your documents...</span>
-          </CardContent>
-        </Card>
+        <div
+          className="flex flex-wrap gap-4"
+          role="status"
+          aria-live="polite"
+          data-testid="library-loading"
+        >
+          <span className="sr-only">Loading your documents...</span>
+          {[0, 1, 2, 3].map((idx) => (
+            <Card key={idx} className="w-full py-4 md:w-[calc(50%-0.5rem)]">
+              <CardContent className="flex flex-row items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-5 w-40" />
+                    <Skeleton className="h-5 w-16 rounded-full" />
+                  </div>
+                  <Skeleton className="h-3.5 w-56 max-w-full" />
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Skeleton className="h-8 w-8 rounded-md" />
+                  <Skeleton className="h-8 w-8 rounded-md" />
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
       ) : loadError ? (
         <Alert variant="destructive" data-testid="library-error">
           <AlertCircle aria-hidden="true" />
@@ -443,7 +625,7 @@ export function DocumentLibrary({
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-4" data-testid="document-list">
+        <div className="flex flex-wrap gap-4" data-testid="document-list">
           {filteredDocuments.map((doc) => {
             const current = doc.currentVersion;
             const tracked = getLatestTrackedForDoc(doc.id);
@@ -451,11 +633,91 @@ export function DocumentLibrary({
               tracked && (!current || tracked.versionNumber > current.versionNumber);
 
             return (
-              <Card key={doc.id} data-testid={`document-card-${doc.id}`}>
-                <CardContent className="flex flex-col gap-4 pt-6 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0 space-y-1.5">
+              <Card
+                key={doc.id}
+                className="w-full py-4 md:w-[calc(50%-0.5rem)]"
+                data-testid={`document-card-${doc.id}`}
+              >
+                <CardContent className="flex flex-row items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {editingDocId === doc.id ? (
+                        <form
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void handleSaveTitle(doc.id);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1.5"
+                        >
+                          <Input
+                            value={editingTitle}
+                            onChange={(event) => setEditingTitle(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Escape') {
+                                setEditingDocId(null);
+                                setEditTitleError(null);
+                              }
+                            }}
+                            aria-label="Document title"
+                            disabled={savingTitleDocId === doc.id}
+                            autoFocus
+                            data-testid={`edit-title-input-${doc.id}`}
+                            className="h-7 min-w-0 max-w-xs text-sm"
+                          />
+                          <Button
+                            type="submit"
+                            variant="ghost"
+                            size="icon-xs"
+                            disabled={savingTitleDocId === doc.id}
+                            aria-label="Save title"
+                            data-testid={`save-title-${doc.id}`}
+                          >
+                            <Check className="size-3.5" aria-hidden="true" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            disabled={savingTitleDocId === doc.id}
+                            onClick={() => {
+                              setEditingDocId(null);
+                              setEditTitleError(null);
+                            }}
+                            aria-label="Cancel title edit"
+                          >
+                            <X className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        </form>
+                      ) : (
+                        <>
+                          <DocumentTypeIcon
+                            mimeType={current?.mimeType}
+                            filename={current?.originalFilename ?? tracked?.originalFilename}
+                          />
+                          <h2 className="truncate text-base font-semibold">{doc.title}</h2>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            className="shrink-0"
+                            onClick={() => startEditingTitle(doc)}
+                            aria-label={`Edit title for ${doc.title}`}
+                            title="Edit title"
+                            data-testid={`edit-title-${doc.id}`}
+                          >
+                            <Pencil className="size-3" aria-hidden="true" />
+                          </Button>
+                        </>
+                      )}
+                    </div>
+
+                    {editingDocId === doc.id && editTitleError ? (
+                      <p className="text-xs text-destructive" role="alert">
+                        {editTitleError}
+                      </p>
+                    ) : null}
+
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="truncate text-base font-semibold">{doc.title}</h2>
                       {current &&
                         doc.currentVersionId === current.id &&
                         current.status === 'COMPLETED' && (
@@ -473,13 +735,13 @@ export function DocumentLibrary({
                     </div>
 
                     {current ? (
-                      <p className="truncate text-xs text-muted-foreground">
+                      <p className="text-xs text-muted-foreground break-words">
                         v{current.versionNumber} · {current.originalFilename} · Uploaded{' '}
                         {formatTimestamp(current.createdAt)} ·{' '}
                         {formatFileSize(current.fileSizeBytes)}
                       </p>
                     ) : tracked ? (
-                      <p className="truncate text-xs text-muted-foreground">
+                      <p className="text-xs text-muted-foreground break-words">
                         v{tracked.versionNumber}
                         {tracked.originalFilename ? ` · ${tracked.originalFilename}` : ''}
                         {tracked.createdAt
@@ -500,32 +762,13 @@ export function DocumentLibrary({
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <Button
                       type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleSelectVersions(doc)}
-                      data-testid={`view-versions-${doc.id}`}
-                    >
-                      <History aria-hidden="true" />
-                      <span>{selectedDocId === doc.id ? 'Hide versions' : 'Versions'}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setUploadTarget({ id: doc.id, title: doc.title })}
-                      data-testid={`upload-version-${doc.id}`}
-                    >
-                      <Upload aria-hidden="true" />
-                      <span>New version</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
+                      size="icon-sm"
                       onClick={() => handleStartChat(doc)}
-                      disabled={!doc.currentVersionId}
+                      disabled={!doc.currentVersionId || deletingDocId === doc.id}
+                      aria-label={`Start chat for ${doc.title}`}
                       title={
                         doc.currentVersionId
                           ? 'Start a chat scoped to this document'
@@ -533,9 +776,129 @@ export function DocumentLibrary({
                       }
                       data-testid={`start-chat-${doc.id}`}
                     >
-                      <MessageSquare aria-hidden="true" />
-                      <span>Start chat</span>
+                      <MessageSquare className="size-4" aria-hidden="true" />
                     </Button>
+
+                    <div className="relative" data-doc-menu>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-sm"
+                        aria-label={`Actions for ${doc.title}`}
+                        aria-haspopup="menu"
+                        aria-expanded={openMenuDocId === doc.id}
+                        data-testid={`doc-actions-menu-${doc.id}`}
+                        onClick={() => {
+                          setOpenMenuDocId((prev) => (prev === doc.id ? null : doc.id));
+                          setConfirmDeleteDocId(null);
+                        }}
+                      >
+                        <MoreVertical className="size-4" aria-hidden="true" />
+                      </Button>
+
+                      {openMenuDocId === doc.id ? (
+                        <div
+                          role="menu"
+                          aria-label={`Actions for ${doc.title}`}
+                          className="absolute top-full right-0 z-30 mt-1.5 w-52 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg"
+                        >
+                          {doc.currentVersionId ? (
+                            <a
+                              role="menuitem"
+                              href={`${getApiBaseUrl()}/api/versions/${encodeURIComponent(doc.currentVersionId)}/file`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid={`open-file-${doc.id}`}
+                              onClick={() => setOpenMenuDocId(null)}
+                              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+                            >
+                              <ExternalLink className="size-3.5" aria-hidden="true" />
+                              <span>Open file</span>
+                            </a>
+                          ) : null}
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              handleSelectVersions(doc);
+                              setOpenMenuDocId(null);
+                            }}
+                            data-testid={`view-versions-${doc.id}`}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+                          >
+                            <History className="size-3.5" aria-hidden="true" />
+                            <span>{selectedDocId === doc.id ? 'Hide versions' : 'Versions'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setUploadTarget({ id: doc.id, title: doc.title });
+                              setOpenMenuDocId(null);
+                            }}
+                            data-testid={`upload-version-${doc.id}`}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+                          >
+                            <Upload className="size-3.5" aria-hidden="true" />
+                            <span>New version</span>
+                          </button>
+
+                          <div className="my-1 border-t" />
+
+                          {confirmDeleteDocId === doc.id ? (
+                            <div
+                              className="flex items-center gap-1.5 px-1.5 py-1"
+                              data-testid={`delete-confirm-${doc.id}`}
+                            >
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                size="xs"
+                                className="flex-1"
+                                onClick={() => void handleDeleteDocument(doc)}
+                                disabled={deletingDocId === doc.id}
+                                aria-busy={deletingDocId === doc.id}
+                                data-testid={`confirm-delete-${doc.id}`}
+                              >
+                                {deletingDocId === doc.id ? (
+                                  <Loader2 className="animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Trash2 aria-hidden="true" />
+                                )}
+                                <span>{deletingDocId === doc.id ? 'Deleting...' : 'Confirm'}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                onClick={() => setConfirmDeleteDocId(null)}
+                                disabled={deletingDocId === doc.id}
+                                data-testid={`cancel-delete-${doc.id}`}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setConfirmDeleteDocId(doc.id);
+                                setDeleteError(null);
+                              }}
+                              disabled={deletingDocId === doc.id}
+                              data-testid={`delete-document-${doc.id}`}
+                              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:bg-destructive/10 focus-visible:outline-none disabled:opacity-50"
+                            >
+                              <Trash2 className="size-3.5" aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                 </CardContent>
               </Card>

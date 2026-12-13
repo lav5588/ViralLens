@@ -19,16 +19,26 @@ export const MAX_MESSAGE_CONTENT_LENGTH = 8000;
 
 interface ScopeSelectionFields {
   documentId?: string | null | undefined;
+  documentIds?: string[] | null | undefined;
   versionId?: string | null | undefined;
 }
 
 /**
- * Enforces the product scope invariant: selecting a version without a document is invalid.
+ * Enforces the product scope invariant: selecting a version without a single document is invalid.
  */
 function validateScopeSelection(value: ScopeSelectionFields, ctx: z.RefinementCtx): void {
   const hasVersion = value.versionId !== undefined && value.versionId !== null;
-  const hasDocument = value.documentId !== undefined && value.documentId !== null;
-  if (hasVersion && !hasDocument) {
+  const hasSingleDocument = value.documentId !== undefined && value.documentId !== null;
+  const multiDocCount = Array.isArray(value.documentIds) ? value.documentIds.length : 0;
+  if (hasVersion && multiDocCount > 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['versionId'],
+      message: 'versionId cannot be specified when multiple documents are selected',
+    });
+    return;
+  }
+  if (hasVersion && !hasSingleDocument && multiDocCount !== 1) {
     ctx.addIssue({
       code: 'custom',
       path: ['versionId'],
@@ -113,6 +123,24 @@ export type UpdateConversationSelectionRequest = z.infer<
   typeof updateConversationSelectionRequestSchema
 >;
 
+export const updateConversationRequestSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(1, 'Conversation title cannot be empty')
+    .max(
+      MAX_CONVERSATION_TITLE_LENGTH,
+      `Conversation title must be at most ${String(MAX_CONVERSATION_TITLE_LENGTH)} characters`,
+    ),
+});
+export type UpdateConversationRequest = z.infer<typeof updateConversationRequestSchema>;
+
+export const deleteConversationResponseSchema = z.object({
+  conversationId: uuidSchema,
+  deleted: z.boolean(),
+});
+export type DeleteConversationResponse = z.infer<typeof deleteConversationResponseSchema>;
+
 export const messageContentSchema = z
   .string()
   .trim()
@@ -122,10 +150,18 @@ export const messageContentSchema = z
     `Message content must be at most ${String(MAX_MESSAGE_CONTENT_LENGTH)} characters`,
   );
 
+export const documentTargetSchema = z.object({
+  documentId: uuidSchema,
+  versionId: uuidSchema.nullable().optional(),
+});
+export type DocumentTarget = z.infer<typeof documentTargetSchema>;
+
 export const sendMessageRequestSchema = z
   .object({
     content: messageContentSchema,
     documentId: uuidSchema.nullable().optional(),
+    documentIds: z.array(uuidSchema).max(50).nullable().optional(),
+    documentTargets: z.array(documentTargetSchema).max(50).nullable().optional(),
     versionId: uuidSchema.nullable().optional(),
   })
   .superRefine(validateScopeSelection);
@@ -146,12 +182,21 @@ export const citationSchema = z.object({
 });
 export type Citation = z.infer<typeof citationSchema>;
 
+export const scopedDocumentInfoSchema = z.object({
+  documentId: uuidSchema,
+  documentTitle: z.string().min(1),
+  versionId: uuidSchema.nullable().optional(),
+  versionNumber: z.number().int().positive().nullable().optional(),
+});
+export type ScopedDocumentInfo = z.infer<typeof scopedDocumentInfoSchema>;
+
 export const messageSchema = z.object({
   id: uuidSchema,
   conversationId: uuidSchema,
   role: messageRoleSchema,
   content: z.string(),
   citations: z.array(citationSchema),
+  scopedDocuments: z.array(scopedDocumentInfoSchema).optional(),
   createdAt: isoTimestampSchema,
 });
 export type Message = z.infer<typeof messageSchema>;

@@ -118,6 +118,9 @@ export class ChatService {
   async validateScope(input: {
     userId: string;
     documentId?: string | null | undefined;
+    documentIds?: string[] | null | undefined;
+    documentTargets?:
+      Array<{ documentId: string; versionId?: string | null | undefined }> | null | undefined;
     versionId?: string | null | undefined;
   }): Promise<ValidatedRetrievalScope> {
     return resolveAndValidateRetrievalScope(this.scopeLookup, input);
@@ -197,11 +200,37 @@ export class ChatService {
     return updated;
   }
 
+  async renameConversation(input: {
+    userId: string;
+    conversationId: string;
+    title: string;
+  }): Promise<ConversationSummary> {
+    const updated = await this.conversationStore.updateConversationTitle(input);
+    if (!updated) {
+      throw new ConversationNotFoundError();
+    }
+    return updated;
+  }
+
+  async deleteConversation(input: {
+    userId: string;
+    conversationId: string;
+  }): Promise<{ conversationId: string; deleted: boolean }> {
+    const deleted = await this.conversationStore.deleteConversation(input);
+    if (!deleted) {
+      throw new ConversationNotFoundError();
+    }
+    return { conversationId: input.conversationId, deleted: true };
+  }
+
   async sendMessage(input: {
     userId: string;
     conversationId: string;
     content: string;
     documentId?: string | null | undefined;
+    documentIds?: string[] | null | undefined;
+    documentTargets?:
+      Array<{ documentId: string; versionId?: string | null | undefined }> | null | undefined;
     versionId?: string | null | undefined;
   }): Promise<SendMessageResponse> {
     const existing = await this.conversationStore.getConversationMessages({
@@ -212,7 +241,17 @@ export class ChatService {
       throw new ConversationNotFoundError();
     }
 
-    const hasExplicitScope = input.documentId !== undefined || input.versionId !== undefined;
+    const hasTargetsScope =
+      Array.isArray(input.documentTargets) && input.documentTargets.length > 0;
+    const hasMultiDocScope = Array.isArray(input.documentIds) && input.documentIds.length > 0;
+    const hasExplicitScope =
+      hasTargetsScope ||
+      hasMultiDocScope ||
+      input.documentId !== undefined ||
+      input.versionId !== undefined;
+    const effectiveDocumentTargets = hasTargetsScope ? input.documentTargets : undefined;
+    const effectiveDocumentIds =
+      !hasTargetsScope && hasMultiDocScope ? input.documentIds : undefined;
     const effectiveDocumentId = hasExplicitScope
       ? (input.documentId ?? null)
       : existing.conversation.selectedDocumentId;
@@ -220,11 +259,20 @@ export class ChatService {
       ? (input.versionId ?? null)
       : existing.conversation.selectedVersionId;
 
-    await this.validateScope({
+    const validatedScope = await this.validateScope({
       userId: input.userId,
       documentId: effectiveDocumentId,
+      documentIds: effectiveDocumentIds,
+      documentTargets: effectiveDocumentTargets,
       versionId: effectiveVersionId,
     });
+
+    const scopedDocuments = this.conversationStore.resolveScopedDocumentsInfo
+      ? await this.conversationStore.resolveScopedDocumentsInfo({
+          userId: input.userId,
+          scope: validatedScope,
+        })
+      : undefined;
 
     const queryEmbedding = await this.queryEmbeddingProvider.embedQuery(input.content);
 
@@ -232,6 +280,8 @@ export class ChatService {
       userId: input.userId,
       queryEmbedding,
       documentId: effectiveDocumentId,
+      documentIds: effectiveDocumentIds,
+      documentTargets: effectiveDocumentTargets,
       versionId: effectiveVersionId,
     });
 
@@ -242,6 +292,7 @@ export class ChatService {
         userContent: input.content,
         assistantContent: DEFAULT_INSUFFICIENT_EVIDENCE_ANSWER,
         citedChunks: [],
+        scopedDocuments,
         citationExcerptLength: this.config.citationExcerptLength,
       });
 
@@ -274,6 +325,7 @@ export class ChatService {
       userContent: input.content,
       assistantContent: validated.answer,
       citedChunks: validated.citedChunks,
+      scopedDocuments,
       citationExcerptLength: this.config.citationExcerptLength,
     });
 

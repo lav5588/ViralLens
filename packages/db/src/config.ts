@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 export const DEFAULT_EMBEDDING_DIMENSIONS = 1536;
 export const MAX_EMBEDDING_DIMENSIONS = 16000;
 export const DEFAULT_POOL_MAX = 10;
@@ -29,6 +32,21 @@ function parsePositiveInt(
   }
 
   return parsed;
+}
+
+/**
+ * Loads `.env` from the current directory or monorepo root if present, without overwriting existing env vars.
+ */
+export function loadLocalEnv(): void {
+  if (typeof process.loadEnvFile !== 'function') {
+    return;
+  }
+  for (const candidate of [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')]) {
+    if (existsSync(candidate)) {
+      process.loadEnvFile(candidate);
+      return;
+    }
+  }
 }
 
 /**

@@ -6,6 +6,7 @@ import * as React from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError, getApiBaseUrl } from '@/lib/api-client';
 import { getVersionSource } from '@/lib/chat-client';
 import { formatPageRange } from '@/lib/chat-scope';
@@ -65,6 +66,7 @@ export function SourceViewer({ citation, onClose }: SourceViewerProps) {
   const [source, setSource] = React.useState<VersionSourceResponse | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const citedChunkRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
@@ -103,8 +105,17 @@ export function SourceViewer({ citation, onClose }: SourceViewerProps) {
   }, [citation.documentVersionId]);
 
   React.useEffect(() => {
-    if (!isLoading && source && citedChunkRef.current) {
-      citedChunkRef.current.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    if (!isLoading && source && citedChunkRef.current && scrollContainerRef.current) {
+      const container = scrollContainerRef.current;
+      const target = citedChunkRef.current;
+      const containerRect = container.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const offsetTop = targetRect.top - containerRect.top + container.scrollTop;
+      const centeredTop = Math.max(
+        0,
+        offsetTop - container.clientHeight / 2 + target.clientHeight / 2,
+      );
+      container.scrollTo?.({ top: centeredTop, behavior: 'smooth' });
     }
   }, [isLoading, source, citation.chunkId]);
 
@@ -124,7 +135,7 @@ export function SourceViewer({ citation, onClose }: SourceViewerProps) {
     <aside
       aria-label="Citation source viewer"
       data-testid="source-viewer"
-      className="flex h-full flex-col rounded-xl border bg-card text-card-foreground shadow-sm"
+      className="fixed inset-y-0 right-0 z-50 flex min-h-0 w-full max-w-md flex-col overflow-hidden rounded-l-xl border-l bg-card text-card-foreground shadow-xl lg:static lg:z-auto lg:h-full lg:w-auto lg:max-w-none lg:rounded-xl lg:border lg:shadow-sm"
     >
       <div className="flex items-start justify-between gap-3 border-b p-4">
         <div className="flex min-w-0 flex-col gap-1">
@@ -155,7 +166,7 @@ export function SourceViewer({ citation, onClose }: SourceViewerProps) {
             className={cn(buttonVariants({ variant: 'outline', size: 'xs' }))}
           >
             <ExternalLink className="size-3" aria-hidden="true" />
-            <span>Open PDF</span>
+            <span>Open file</span>
           </a>
           <Button
             type="button"
@@ -169,10 +180,20 @@ export function SourceViewer({ citation, onClose }: SourceViewerProps) {
         </div>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-4">
+      <div ref={scrollContainerRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {isLoading ? (
-          <div className="space-y-2 text-xs text-muted-foreground" role="status">
-            Loading source text for {citation.documentTitle} (v{citation.versionNumber})...
+          <div className="space-y-3" role="status" aria-live="polite">
+            <span className="sr-only">
+              Loading source text for {citation.documentTitle} (v{citation.versionNumber})...
+            </span>
+            {[0, 1, 2].map((idx) => (
+              <div key={idx} className="space-y-2 rounded-lg border p-3">
+                <Skeleton className="h-3 w-28" />
+                <Skeleton className="h-3.5 w-full" />
+                <Skeleton className="h-3.5 w-11/12" />
+                <Skeleton className="h-3.5 w-3/4" />
+              </div>
+            ))}
           </div>
         ) : null}
 
