@@ -35,6 +35,7 @@ cp .env.example .env
 ```
 
 Before running `docker compose up`, configure your AI provider settings in `.env`:
+
 - `AI_API_KEY` — your OpenAI-compatible API key
 - `AI_BASE_URL` — OpenAI-compatible API base URL (defaults to `https://api.openai.com/v1`)
 - `CHAT_MODEL` — chat completion model (defaults to `gpt-4o-mini`)
