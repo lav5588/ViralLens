@@ -26,11 +26,25 @@ See [docs/architecture.md](./docs/architecture.md) and [docs/db_design.md](./doc
 
 ## One-Command Startup (Full Stack)
 
+Only **Docker & Docker Compose** is required on the host (Node.js and `npm install` are not needed on the host—dependencies and builds run inside the containers).
+
 Start PostgreSQL (`pgvector`), private S3 storage (SeaweedFS), run SQL migrations, and launch `api`, `worker`, and `web` as separate containers:
 
 ```bash
 cp .env.example .env
-# Set AI_API_KEY in .env (and a strong AUTH_SECRET for non-dev use)
+```
+
+Before running `docker compose up`, configure your AI provider settings in `.env`:
+
+- `AI_API_KEY` — your OpenAI-compatible API key
+- `AI_BASE_URL` — OpenAI-compatible API base URL (defaults to `https://api.openai.com/v1`)
+- `CHAT_MODEL` — chat completion model (defaults to `gpt-4o-mini`)
+- `EMBEDDING_MODEL` — embedding model (defaults to `text-embedding-3-small`; ensure `EMBEDDING_DIMENSIONS` matches)
+- `AUTH_SECRET` — set a strong random secret for non-dev use
+
+Then build and start the stack:
+
+```bash
 docker compose up --build -d
 ```
 
